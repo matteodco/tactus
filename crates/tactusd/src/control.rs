@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use rtrb::{Consumer, Producer};
 use tactus_protocol::{
-    is_valid_audio_level_db, is_valid_audio_ppqn, normalize_output_matches, AppState,
-    EngineCommand, MidiPortInfo, RtCommand, TactusConfig, TelemetrySnapshot,
+    is_valid_audio_level_db, is_valid_audio_ppqn, normalize_output_matches, AppState, CdjStatus,
+    EngineCommand, MidiPortInfo, RtCommand, TactusConfig, TelemetrySnapshot, MAX_CDJ_PLAYER,
     MAX_DISPLAY_DIM_AFTER_S,
 };
 use tactus_sync_core::{MAX_VALID_BPM, MIN_VALID_BPM};
@@ -27,6 +27,7 @@ use crate::log::{log_error, log_info, log_warn};
 use crate::mcu;
 use crate::midi::hotplug::UeventMonitor;
 use crate::midi::{close_fd_set, match_output_ports, match_port, MidiBackend, MidiFdSet};
+use crate::prolink::{self, CdjUpdate};
 use crate::rt::{FdReturn, RtMessage, WakeSender};
 use crate::rt_os::{AsyncWakeReceiver, WakeReceiver};
 use crate::status_led;
@@ -359,8 +360,41 @@ impl StateHub {
         );
     }
 
+    fn handle_cdj_update(&mut self, update: CdjUpdate) {
+        match update {
+            CdjUpdate::Rt(cmd) => {
+                if self.rt_cmd_tx.push(RtMessage::Command(cmd)).is_err() {
+                    log_warn!("RT command ring full; dropping {cmd:?}");
+                    return;
+                }
+                self.wake_tx.wake();
+            }
+            CdjUpdate::Status(mut status) => {
+                status.follow_player = self.config.cdj.follow_player;
+                self.state_tx.send_if_modified(|state| {
+                    if state.cdj == status {
+                        false
+                    } else {
+                        state.cdj = status;
+                        true
+                    }
+                });
+            }
+        }
+    }
+
     async fn handle_command(&mut self, cmd: EngineCommand) {
         match cmd {
+            EngineCommand::SetCdjFollowPlayer(player) => {
+                if player > MAX_CDJ_PLAYER {
+                    log_warn!("ignoring out-of-bounds SetCdjFollowPlayer({player})");
+                    return;
+                }
+                self.config.cdj.follow_player = player;
+                self.state_tx
+                    .send_modify(|state| state.cdj.follow_player = player);
+                self.persister.schedule_save(self.config.clone());
+            }
             EngineCommand::SetDisplayDimAfter(seconds) => {
                 if seconds > MAX_DISPLAY_DIM_AFTER_S {
                     log_warn!("ignoring out-of-bounds SetDisplayDimAfter({seconds})");
@@ -478,6 +512,8 @@ impl StateHub {
                         persist = true;
                     }
                     RtCommand::ResyncDownbeat => {}
+                    // Produced only by the Pro DJ Link task, never by `RtCommand::try_from`.
+                    RtCommand::CdjBeat { .. } | RtCommand::CdjStopped { .. } => return,
                 }
 
                 if self.rt_cmd_tx.push(RtMessage::Command(rt_cmd)).is_err() {
@@ -624,6 +660,13 @@ pub async fn run_control_plane(args: ControlPlaneArgs) {
         midi_input_match: args.config.midi.input_port_match.clone(),
         midi_output_matches: args.config.midi.output_port_matches.clone(),
         audio_sync: args.audio_ctrl.status(),
+        cdj: CdjStatus {
+            enabled: args.config.cdj.enabled,
+            interface: args.config.cdj.interface.clone(),
+            device_number: args.config.cdj.device_number,
+            follow_player: args.config.cdj.follow_player,
+            ..CdjStatus::default()
+        },
         display_dim_after_s: args.config.display.dim_after_s,
         ..AppState::default()
     };
@@ -645,6 +688,13 @@ pub async fn run_control_plane(args: ControlPlaneArgs) {
     );
     let led_handle =
         status_led::spawn_status_led(control_handle.state_rx.clone(), shutdown_rx.clone());
+    let (cdj_tx, mut cdj_rx) = mpsc::channel::<CdjUpdate>(256);
+    let cdj_handle = prolink::spawn_prolink(
+        args.config.cdj.clone(),
+        control_handle.state_rx.clone(),
+        cdj_tx,
+        shutdown_rx.clone(),
+    );
 
     let uevent = match UeventMonitor::new() {
         Ok(mon) => Some(mon),
@@ -701,6 +751,9 @@ pub async fn run_control_plane(args: ControlPlaneArgs) {
             Some(cmd) = cmd_rx.recv() => {
                 hub.handle_command(cmd).await;
             }
+            Some(update) = cdj_rx.recv() => {
+                hub.handle_cdj_update(update);
+            }
             res = wait_rt_notify_opt(rt_notify.as_ref()) => {
                 if let Err(err) = res {
                     log_warn!("RT notification wait failed: {err}");
@@ -752,6 +805,7 @@ pub async fn run_control_plane(args: ControlPlaneArgs) {
         stop_optional_task("web UI server", web_handle),
         stop_optional_task("MCU bridge task", mcu_handle),
         stop_optional_task("status LED task", led_handle),
+        stop_optional_task("Pro DJ Link task", cdj_handle),
     );
 
     hub.audio_ctrl.shutdown();

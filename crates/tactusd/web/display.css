@@ -193,8 +193,73 @@ body.display-body * {
   letter-spacing: 0.03em;
 }
 
+.segmented-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+/* CDJ (Pro DJ Link) */
+.d-cdj {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.d-seg-5 {
+  grid-template-columns: 1.6fr repeat(4, 1fr);
+}
+
 .d-seg-6 {
   grid-template-columns: repeat(6, 1fr);
+}
+
+.d-cdj-players {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 150px;
+}
+
+.d-cdj-player {
+  display: grid;
+  grid-template-columns: 34px 1fr auto;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.d-cdj-player.followed {
+  border-color: var(--teal);
+  background: var(--teal-dim);
+}
+
+.d-cdj-num {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 1.2rem;
+  font-weight: 700;
+  text-align: center;
+}
+
+.d-cdj-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.d-cdj-info strong {
+  color: var(--text);
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 0.95rem;
+}
+
+.d-cdj-tags {
+  display: flex;
+  gap: 4px;
 }
 
 /* CV panel: missing sound card warning */

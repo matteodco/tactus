@@ -65,6 +65,7 @@ tactus/
    - **Web Server Task (`axum`):** Serves embedded UI + `/ws` WebSocket endpoint subscribed to `watch::Receiver<AppState>` with `TCP_NODELAY` enabled on accepted TCP sockets (`tap_io`).
    - **Persistence Task:** Debounces config changes and executes atomic write (`config.toml.tmp` → `fsync` → `rename`).
    - **MCU RPC Task (optional in v1, active in v2):** Connects to `/var/run/arduino-router.sock` via the standalone [`arduino-router`](https://github.com/manchoz/arduino-router-rs) crate (`ManagedClient`), sends low-rate `Bridge.notify()` telemetry (`tactus/state`, `tactus/downbeat`, `tactus/beat` — zero 24 PPQN traffic), and translates debounced incoming MCU commands into `EngineCommand`.
+   - **Pro DJ Link Task (`prolink/`):** Listens on UDP `50000–50002`, tracks CDJs, optionally announces a passive virtual CDJ (`CdjToLink` only), and forwards the followed player's beats as internal `Copy` `RtCommand::CdjBeat` / `CdjStopped` (timestamped on receipt in the engine clock) to `StateHub`, which pushes them onto the RT command ring and wakes `rt-sync`.
    - **Status LED Task (`status_led.rs`):** Drives Linux `LED1` (`/sys/class/leds/unoq:user-{red,green,blue}1`) for boot, connectivity, and status indication, yielding whenever any per-service `/run/tactus/fault.<unit>.service` sentinel written by `tactus-led-fault@.service` is present.
 
 ## 3. Unified Command & Telemetry Contract (`tactus-protocol`)
@@ -86,6 +87,7 @@ Both WebSocket (JSON) and `arduino-router` (MessagePack-RPC) share the exact sam
   - `SetAudioSyncBipolar(bool)`
   - `SetAudioSyncResetOnStop(bool)`
   - `SetAudioSyncOffsetMs(f32)` (`-50.0..=50.0`)
+  - `SetCdjFollowPlayer(u8)` (`0` = tempo master, `1..=6`)
 - **`TelemetrySnapshot` (strictly `Copy`, zero-alloc):**
   - `direction: Direction`
   - `lock_state: LockState` (`Unlocked` | `Acquiring` | `Locked`)

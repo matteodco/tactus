@@ -27,4 +27,6 @@ This tac•tus release bundle combines the following components:
 
 **tac•tus** is an independent open-source project and is not affiliated, associated, authorized, endorsed by, or in any way officially connected with **Ableton AG** (<https://www.ableton.com>), **Arduino**, or any of their subsidiaries or affiliates.
 
-**Ableton®** and **Link™** (*Ableton Link*) are trademarks of Ableton AG. All other product names, logos, and brands—including **Arduino®**, **MIDI®**, **Apple®**, **iPad®**, **iPhone®**, **iOS**, **macOS®**, **Safari®**, **Bonjour®**, **Android™**, and **CME WIDI**—are the property of their respective owners and are used solely to identify technical compatibility.
+**tac•tus** is likewise not affiliated with **AlphaTheta Corporation** or **Pioneer DJ**. Its Pro DJ Link support is an independent implementation (no code copied) based on the publicly documented protocol analysis by Deep Symmetry ("DJ Link Ecosystem Analysis", <https://djl-analysis.deepsymmetry.org/>); thanks to Deep Symmetry for documenting it.
+
+**Ableton®** and **Link™** (*Ableton Link*) are trademarks of Ableton AG. **Pioneer DJ**, **CDJ**, **rekordbox** and **PRO DJ LINK** are trademarks of AlphaTheta Corporation. All other product names, logos, and brands—including **Arduino®**, **MIDI®**, **Apple®**, **iPad®**, **iPhone®**, **iOS**, **macOS®**, **Safari®**, **Bonjour®**, **Android™**, and **CME WIDI**—are the property of their respective owners and are used solely to identify technical compatibility.

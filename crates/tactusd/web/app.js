@@ -42,6 +42,10 @@
     clockThruBlock: document.getElementById("clock-thru-block"),
     clockThruToggle: document.getElementById("clock-thru-toggle"),
     roundBpmBlock: document.getElementById("round-bpm-block"),
+    cdjCard: document.getElementById("cdj-card"),
+    cdjStatus: document.getElementById("cdj-status"),
+    cdjPlayers: document.getElementById("cdj-players"),
+    cdjFollowButtons: Array.from(document.querySelectorAll("[data-cdj-follow]")),
     roundBpmToggle: document.getElementById("round-bpm-toggle"),
     offsetReadout: document.getElementById("offset-readout"),
     offsetReset: document.getElementById("offset-reset"),
@@ -810,7 +814,11 @@
       els.bpmNudgeRow.classList.add("hidden");
       els.midiDiagRow.classList.remove("hidden");
 
-      if (t.lock_state === "locked") {
+      if (t.direction === "cdj_to_link") {
+        const locked = t.lock_state === "locked";
+        els.lockBadge.textContent = locked ? "CDJ LOCKED" : "NO BEATS";
+        els.lockBadge.className = locked ? "badge badge-locked" : "badge badge-unlocked";
+      } else if (t.lock_state === "locked") {
         els.lockBadge.textContent = "LOCKED";
         els.lockBadge.className = "badge badge-locked";
       } else if (t.lock_state === "acquiring") {
@@ -848,9 +856,12 @@
     }
 
     els.startStopToggle.setAttribute("aria-checked", String(Boolean(t.start_stop_sync)));
-    els.clockThruBlock.classList.toggle("hidden", isLinkToMidi);
+    const isMidiToLink = t.direction === "midi_to_link";
+    els.clockThruBlock.classList.toggle("hidden", !isMidiToLink);
     els.clockThruToggle.setAttribute("aria-checked", String(Boolean(t.clock_thru)));
-    els.roundBpmBlock.classList.toggle("hidden", isLinkToMidi);
+    els.roundBpmBlock.classList.toggle("hidden", !isMidiToLink);
+    els.cdjCard.classList.toggle("hidden", t.direction !== "cdj_to_link");
+    renderCdj(state.cdj);
     els.roundBpmToggle.setAttribute("aria-checked", String(Boolean(t.round_bpm)));
 
     midiOffsetCtl.sync(t.midi_offset_ms || 0);
@@ -871,6 +882,44 @@
     renderInputPortSelect(state);
     renderOutputPortList(state);
     renderAudioSync(state.audio_sync);
+  }
+
+  function renderCdj(cdj) {
+    if (!cdj) {
+      return;
+    }
+    for (const btn of els.cdjFollowButtons) {
+      btn.classList.toggle("active", Number(btn.dataset.cdjFollow) === Number(cdj.follow_player));
+    }
+    const players = cdj.players || [];
+    let text;
+    let kind;
+    if (cdj.error) {
+      [text, kind] = [cdj.error, "wait"];
+    } else if (!cdj.enabled || !cdj.listening) {
+      [text, kind] = [cdj.enabled ? "Not listening" : "Disabled in config", "off"];
+    } else {
+      const vcdj = cdj.virtual_cdj_active ? ` · as #${cdj.device_number}` : "";
+      [text, kind] = [
+        `${players.length} device${players.length === 1 ? "" : "s"} on ${cdj.interface}${vcdj}`,
+        players.length > 0 ? "ok" : "wait",
+      ];
+    }
+    els.cdjStatus.textContent = text;
+    els.cdjStatus.className = `port-status port-${kind}`;
+    els.cdjPlayers.textContent =
+      players.length === 0
+        ? "No decks seen. Connect the network port to the CDJ switch."
+        : players
+            .map((p) => {
+              const bpm = typeof p.bpm === "number" ? p.bpm.toFixed(2) : "--";
+              const flags = [p.playing ? "play" : "stop", p.master ? "master" : ""]
+                .filter(Boolean)
+                .join(", ");
+              const mark = p.number === cdj.followed ? "▶ " : "";
+              return `${mark}${p.number}: ${p.name} ${bpm} BPM (${flags})`;
+            })
+            .join("  ·  ");
   }
 
   function renderAudioSync(cv) {
@@ -991,6 +1040,12 @@
   });
 
   // Event bindings
+  for (const btn of els.cdjFollowButtons) {
+    btn.addEventListener("click", () =>
+      sendCommand({ set_cdj_follow_player: Number(btn.dataset.cdjFollow) })
+    );
+  }
+
   for (const btn of els.dirButtons) {
     btn.addEventListener("click", () => {
       sendCommand({ set_direction: btn.dataset.dir });

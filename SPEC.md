@@ -10,6 +10,7 @@
 ### 2.1 Operating Modes & Transitions (User-Selectable)
 - `LinkToMidi`: Ableton Link timeline drives MIDI Clock output.
 - `MidiToLink`: Incoming MIDI Clock drives Ableton Link tempo and phase.
+- `CdjToLink` (prototype): Pro DJ Link CDJ beats drive Ableton Link tempo and phase (see §2.4); Link then drives MIDI Clock exactly as in `LinkToMidi`.
 - **Direction Switch:** Switching direction MUST immediately reset estimator state (`Unlocked`). When leaving `LinkToMidi` while playing and `start_stop_sync = true`, emit MIDI `Stop (0xFC)` cleanly so downstream sequencers do not hang.
 - **Clock Domain:** Official `abl_link` reads `CLOCK_MONOTONIC_RAW` on Linux (`abl_link_clock_micros()`), whereas `timerfd_settime(TFD_TIMER_ABSTIME)` uses NTP-slewed `CLOCK_MONOTONIC`. `tactusd` runs `SyncEngine` in `CLOCK_MONOTONIC_RAW` nanoseconds and explicitly bridges deadlines to `CLOCK_MONOTONIC` via `ClockBridge` (`100 ms` bracketed refresh) so slewed drift never accumulates.
 
@@ -48,6 +49,12 @@ Designed for setups where MIDI tempo changes rarely and rock-solid Link BPM stab
    - On MIDI clock timeout (no `0xF8` for `> 500 ms`), transition to `Unlocked`, clear estimator buffers, and stop pushing updates to Link.
    - **RT Clock Thru (`clock_thru = true`):** Forward incoming `0xF8` (plus `0xFA`/`0xFB`/`0xFC` when `start_stop_sync = true`) directly to all other selected MIDI outputs, automatically skipping the active input port descriptor to prevent clock feedback loops. Disabling `clock_thru` while playing emits `Stop (0xFC)` cleanly to relayed outputs.
 
+### 2.4 Mode C: `CdjToLink` (Pro DJ Link Follower, Prototype)
+- **Network task (`tactusd/src/prolink/`, `tokio`, never `rt-sync`):** binds UDP `50000` (announcements/keep-alives), `50001` (broadcast beat packets) and `50002` (status packets). It tracks devices, selects the followed player and forwards its beats as internal `Copy` `RtCommand::CdjBeat { timestamp_ns, bpm, beat_in_bar }` / `RtCommand::CdjStopped` (timestamped on receipt in the engine clock; never produced by `RtCommand::try_from`, so clients cannot inject them).
+- **Virtual CDJ:** only while in `CdjToLink` with `[cdj] virtual_cdj = true`, broadcasts a `0x36`-byte CDJ keep-alive every `1.5 s` (device number `[cdj] device_number`, default `7`) on `[cdj] interface`'s broadcast address so players unicast status packets. It never claims a deck number, sends status, or controls players; a channel-conflict packet or another device announcing the same number stops announcements.
+- **Follow selection (`follow_player = 0`):** the tempo master while it plays; else keep the current player while it plays; else the lowest-numbered playing player. `follow_player = 1..=6` pins a player. Without status packets (passive), "playing" means a beat within `max(1.5 s, 3 beats)`. `CdjStopped` is emitted only when no followed player is playing any more.
+- **Follower (`tactus-sync-core/src/cdj.rs`):** sets Link tempo to the beat packet's effective BPM (`BPM × pitch`); aligns the Link beat so `beat_in_bar` maps to the bar position (when `quantum` is a multiple of 4; otherwise to the nearest beat); hard-snaps (`force_beat_at_time`) on acquisition, `ResyncDownbeat`, a wrong bar position or errors `> 25 ms`, otherwise nudges by `50 %` of the error (deadband `1 ms`, max `5 ms` per beat); starts Link transport on the first beat and stops it on `CdjStopped` or `max(1.5 s, 3 beats)` without beats (when `start_stop_sync = true`).
+
 ## 3. MIDI I/O Specification
 - Direct kernel ALSA RawMIDI (`/dev/snd/midiC*D*`) via UAPI ioctls on stock Debian (optional `snd_seq` in future Yocto `meta-tactus`).
 - Select 1 MIDI input (`input_port_match`) and up to 8 simultaneous MIDI outputs (`output_port_matches`) matched by persistent card/port name substring or `hw:C,D,S` in `config.toml`.
@@ -77,7 +84,7 @@ Designed for setups where MIDI tempo changes rarely and rock-solid Link BPM stab
 ## 5. Configuration Schema (`/var/lib/tactus/config.toml`)
 ```toml
 [sync]
-direction = "link_to_midi"        # "link_to_midi" | "midi_to_link"
+direction = "link_to_midi"        # "link_to_midi" | "midi_to_link" | "cdj_to_link"
 start_stop_sync = true
 clock_thru = true                 # Relay incoming MIDI clock/transport to other selected outputs in midi_to_link
 quantum = 4.0
@@ -113,6 +120,13 @@ listen_addr = "0.0.0.0:80"
 [mcu_bridge]
 enabled = false                   # true when Zephyr sketch is active
 socket_path = "/var/run/arduino-router.sock"
+
+[cdj]
+enabled = true                    # Listen for Pro DJ Link on UDP 50000-50002
+interface = "eth0"                # Interface on the CDJ network (keep-alive source/broadcast)
+virtual_cdj = true                # Announce as a passive virtual CDJ while in cdj_to_link
+device_number = 7                 # 1..=15; outside the decks' 1..4 by default
+follow_player = 0                 # 0 = tempo master, 1..=6 = fixed player
 
 [display]
 dim_after_s = 0                   # Dim the local display after N idle seconds (0 = never, max 3600)

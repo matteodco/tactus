@@ -15,6 +15,7 @@ mod control;
 mod log;
 mod mcu;
 mod midi;
+mod prolink;
 mod rt;
 mod rt_os;
 mod status_led;

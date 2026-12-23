@@ -86,14 +86,32 @@
 
     <section class="card control-card" aria-label="Sync Direction">
       <div class="section-label">Direction</div>
-      <div class="segmented segmented-2" role="group" aria-label="Sync Direction">
+      <div class="segmented segmented-3" role="group" aria-label="Sync Direction">
         <button id="dir-link-to-midi" type="button" class="seg-btn active" data-dir="link_to_midi">
           Link &rarr; MIDI
         </button>
         <button id="dir-midi-to-link" type="button" class="seg-btn" data-dir="midi_to_link">
           MIDI &rarr; Link
         </button>
+        <button id="dir-cdj-to-link" type="button" class="seg-btn" data-dir="cdj_to_link">
+          CDJ &rarr; Link
+        </button>
       </div>
+    </section>
+
+    <section id="cdj-card" class="card control-card hidden" aria-label="CDJ Clock Source">
+      <div class="port-header">
+        <span class="section-label">Follow Deck</span>
+        <span id="cdj-status" class="port-status port-off">Not listening</span>
+      </div>
+      <div class="segmented segmented-5" role="group" aria-label="Follow Deck">
+        <button type="button" class="seg-btn" data-cdj-follow="0">Master</button>
+        <button type="button" class="seg-btn" data-cdj-follow="1">1</button>
+        <button type="button" class="seg-btn" data-cdj-follow="2">2</button>
+        <button type="button" class="seg-btn" data-cdj-follow="3">3</button>
+        <button type="button" class="seg-btn" data-cdj-follow="4">4</button>
+      </div>
+      <div id="cdj-players" class="control-sub"></div>
     </section>
 
     <section class="card control-card" aria-label="Sync Parameters">

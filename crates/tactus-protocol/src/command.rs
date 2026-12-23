@@ -11,6 +11,16 @@ pub enum Direction {
     LinkToMidi,
     /// Incoming 24 PPQN MIDI Clock drives Ableton Link tempo and phase.
     MidiToLink,
+    /// Pro DJ Link CDJ beats drive Ableton Link tempo and phase; Link then drives MIDI Clock.
+    CdjToLink,
+}
+
+impl Direction {
+    /// Whether outgoing MIDI Clock is generated from the Link timeline in this direction.
+    #[must_use]
+    pub const fn generates_midi_clock(self) -> bool {
+        matches!(self, Self::LinkToMidi | Self::CdjToLink)
+    }
 }
 
 /// Control-plane commands shared across WebSocket JSON and `arduino-router` RPC.
@@ -49,6 +59,8 @@ pub enum EngineCommand {
     SetAudioSyncOffsetMs(f32),
     /// Set audio CV pulse level relative to full scale in dB (`-40..=0`).
     SetAudioSyncLevelDb(i8),
+    /// Select which Pro DJ Link player to follow in `CdjToLink` (`0` = tempo master, `1..=6`).
+    SetCdjFollowPlayer(u8),
     /// Dim the local display after this many idle seconds (`0` = never, max
     /// [`MAX_DISPLAY_DIM_AFTER_S`](crate::config::MAX_DISPLAY_DIM_AFTER_S)).
     SetDisplayDimAfter(u32),
@@ -75,6 +87,21 @@ pub enum RtCommand {
     SetLinkPlaying(bool),
     /// Enable or disable integer BPM rounding (`MidiToLink` mode).
     SetRoundBpm(bool),
+    /// A beat from the followed Pro DJ Link player (`CdjToLink` mode). Internal only: produced
+    /// by the `tactusd` Pro DJ Link task, never by [`RtCommand::try_from`].
+    CdjBeat {
+        /// Packet receive time in the engine clock domain (nanoseconds).
+        timestamp_ns: i64,
+        /// Effective (pitched) tempo of the followed player in BPM.
+        bpm: f64,
+        /// Position of this beat within the 4-beat bar (`1..=4`).
+        beat_in_bar: u8,
+    },
+    /// The followed Pro DJ Link player stopped playing (`CdjToLink` mode). Internal only.
+    CdjStopped {
+        /// Detection time in the engine clock domain (nanoseconds).
+        timestamp_ns: i64,
+    },
 }
 
 impl TryFrom<&EngineCommand> for RtCommand {
@@ -100,8 +127,8 @@ impl TryFrom<&EngineCommand> for RtCommand {
             | EngineCommand::SetAudioSyncResetOnStop(_)
             | EngineCommand::SetAudioSyncOffsetMs(_)
             | EngineCommand::SetAudioSyncLevelDb(_) => Err(()),
-            // Local display settings are handled by the async control plane.
-            EngineCommand::SetDisplayDimAfter(_) => Err(()),
+            // Pro DJ Link follow selection is handled by the async Pro DJ Link task.
+            EngineCommand::SetCdjFollowPlayer(_) | EngineCommand::SetDisplayDimAfter(_) => Err(()),
         }
     }
 }

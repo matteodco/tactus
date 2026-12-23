@@ -69,6 +69,8 @@ pub struct TactusConfig {
     pub web: WebConfig,
     /// Optional STM32U585 Zephyr RPC bridge configuration (`[mcu_bridge]`).
     pub mcu_bridge: McuBridgeConfig,
+    /// Pro DJ Link (CDJ) clock source configuration (`[cdj]`).
+    pub cdj: CdjConfig,
     /// Local touchscreen display behaviour (`[display]`).
     pub display: DisplayConfig,
 }
@@ -98,11 +100,66 @@ impl DisplayConfig {
     }
 }
 
+/// Highest Pro DJ Link player number that can be followed explicitly.
+pub const MAX_CDJ_PLAYER: u8 = 6;
+
+/// Pro DJ Link (CDJ) clock source parameters (`[cdj]` section).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CdjConfig {
+    /// Listen for Pro DJ Link traffic on UDP `50000..=50002` (default `true`).
+    pub enabled: bool,
+    /// Network interface connected to the CDJs (default `"eth0"`).
+    pub interface: String,
+    /// Announce `tactus` as a virtual CDJ while in `cdj_to_link` so players send it their
+    /// status (tempo master, play state). When `false`, only broadcast beats are used.
+    pub virtual_cdj: bool,
+    /// Device number announced as a virtual CDJ (`1..=15`; default `7`, outside real decks).
+    pub device_number: u8,
+    /// Player to follow: `0` = current tempo master (default), `1..=6` = that player.
+    pub follow_player: u8,
+}
+
+impl Default for CdjConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interface: "eth0".to_string(),
+            virtual_cdj: true,
+            device_number: 7,
+            follow_player: 0,
+        }
+    }
+}
+
+impl CdjConfig {
+    /// Validate `[cdj]` parameters.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if !(1..=15).contains(&self.device_number) {
+            return Err(ConfigError::new(
+                "cdj.device_number",
+                "must be within 1..=15",
+            ));
+        }
+        if self.follow_player > MAX_CDJ_PLAYER {
+            return Err(ConfigError::new(
+                "cdj.follow_player",
+                "must be 0 (tempo master) or a player number 1..=6",
+            ));
+        }
+        if self.interface.trim().is_empty() {
+            return Err(ConfigError::new("cdj.interface", "must not be empty"));
+        }
+        Ok(())
+    }
+}
+
 impl TactusConfig {
     /// Validate all configuration fields against `SPEC.md` bounds.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.sync.validate()?;
         self.audio_sync.validate()?;
+        self.cdj.validate()?;
         self.display.validate()
     }
 }
@@ -209,7 +266,7 @@ impl AudioSyncConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SyncConfig {
-    /// Active sync direction (`link_to_midi` or `midi_to_link`).
+    /// Active sync direction (`link_to_midi`, `midi_to_link`, or `cdj_to_link`).
     pub direction: Direction,
     /// Synchronize MIDI `Start (0xFA)`/`Stop (0xFC)` with Ableton Link transport.
     pub start_stop_sync: bool,

@@ -556,7 +556,7 @@ fn run_rt_loop_with_timer<D: RtLinkDriver>(
                             pending_start_stop_sync = Some(enabled);
                         }
                         let exclude_input = matches!(cmd, RtCommand::SetClockThru(_))
-                            || (matches!(cmd, RtCommand::SetDirection(Direction::LinkToMidi))
+                            || (matches!(cmd, RtCommand::SetDirection(dir) if dir.generates_midi_clock())
                                 && engine.config().direction == Direction::MidiToLink);
                         let was_cv_playing = engine.is_midi_transport_playing();
                         let batch = engine.apply_command(cmd, now_raw_ns, session);
@@ -606,7 +606,7 @@ fn run_rt_loop_with_timer<D: RtLinkDriver>(
                         shutdown_requested = true;
                         let was_cv_playing = engine.is_midi_transport_playing();
                         let mut stop_emitted = false;
-                        if engine.config().direction == Direction::LinkToMidi {
+                        if engine.config().direction.generates_midi_clock() {
                             let batch = engine.apply_command(
                                 RtCommand::SetDirection(Direction::MidiToLink),
                                 now_raw_ns,

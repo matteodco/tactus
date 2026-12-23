@@ -16,10 +16,11 @@ pub mod telemetry;
 pub use command::{Direction, EngineCommand, RtCommand};
 pub use config::{
     is_valid_audio_level_db, is_valid_audio_ppqn, normalize_output_matches, AudioSyncConfig,
-    ConfigError, DisplayConfig, McuBridgeConfig, MidiConfig, SyncConfig, TactusConfig, WebConfig,
-    AUDIO_CARD_AUTO, MAX_DISPLAY_DIM_AFTER_S, MAX_MIDI_OUTPUTS, MIN_AUDIO_LEVEL_DB,
+    CdjConfig, ConfigError, DisplayConfig, McuBridgeConfig, MidiConfig, SyncConfig, TactusConfig,
+    WebConfig, AUDIO_CARD_AUTO, MAX_CDJ_PLAYER, MAX_DISPLAY_DIM_AFTER_S, MAX_MIDI_OUTPUTS,
+    MIN_AUDIO_LEVEL_DB,
 };
-pub use state::{AppState, AudioSyncStatus, MidiPortInfo};
+pub use state::{AppState, AudioSyncStatus, CdjPlayerInfo, CdjStatus, MidiPortInfo};
 pub use telemetry::{LockState, TelemetrySnapshot};
 
 #[cfg(test)]
@@ -352,6 +353,29 @@ midi_offset_ms = -3.5
             midi_input_match: "OP-XY".to_string(),
             midi_output_matches: vec!["WIDI".to_string(), "OP-XY".to_string()],
             audio_sync: AudioSyncStatus::default(),
+            cdj: CdjStatus {
+                enabled: true,
+                listening: true,
+                interface: "eth0".to_string(),
+                interface_ip: Some("169.254.10.2".to_string()),
+                virtual_cdj_active: true,
+                device_number: 7,
+                follow_player: 0,
+                followed: Some(2),
+                players: vec![CdjPlayerInfo {
+                    number: 2,
+                    name: "CDJ-900NXS".to_string(),
+                    ip: Some("169.254.10.12".to_string()),
+                    bpm: Some(128.0),
+                    pitch_pct: Some(0.0),
+                    beat_in_bar: Some(3),
+                    playing: true,
+                    master: true,
+                    on_air: false,
+                    has_status: true,
+                }],
+                error: None,
+            },
             display_dim_after_s: 45,
         };
 
@@ -389,6 +413,34 @@ midi_offset_ms = -3.5
 
         let mut bad = TactusConfig::default();
         bad.display.dim_after_s = MAX_DISPLAY_DIM_AFTER_S + 1;
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn cdj_direction_commands_and_config() {
+        let cmd: EngineCommand = serde_json::from_str(r#"{"set_direction":"cdj_to_link"}"#)
+            .expect("cdj direction deserialize");
+        assert_eq!(cmd, EngineCommand::SetDirection(Direction::CdjToLink));
+        assert!(Direction::CdjToLink.generates_midi_clock());
+        assert!(!Direction::MidiToLink.generates_midi_clock());
+
+        let follow: EngineCommand =
+            serde_json::from_str(r#"{"set_cdj_follow_player":2}"#).expect("follow deserialize");
+        assert_eq!(follow, EngineCommand::SetCdjFollowPlayer(2));
+        // Follow selection and CDJ beats never cross from clients into the RT ring.
+        assert!(RtCommand::try_from(&follow).is_err());
+
+        let partial: TactusConfig = toml::from_str("[cdj]\nfollow_player = 2\n").expect("toml");
+        assert_eq!(partial.cdj.follow_player, 2);
+        assert_eq!(partial.cdj.device_number, 7);
+        assert_eq!(partial.cdj.interface, "eth0");
+        assert!(partial.validate().is_ok());
+
+        let mut bad = TactusConfig::default();
+        bad.cdj.follow_player = 7;
+        assert!(bad.validate().is_err());
+        bad.cdj.follow_player = 0;
+        bad.cdj.device_number = 0;
         assert!(bad.validate().is_err());
     }
 

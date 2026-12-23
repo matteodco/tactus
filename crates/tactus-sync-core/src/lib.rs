@@ -5,9 +5,11 @@
 //! - `engine`: unified [`SyncEngine`] state machine dispatching commands, MIDI input, and polls.
 //! - `scheduler`: Mode A (`LinkToMidi`) 24 PPQN `TIMER_ABSTIME` clock and start/stop scheduler.
 //! - `estimator` & `ring`: Mode B (`MidiToLink`) dual-window OLS tempo estimator and phase lock.
+//! - `cdj`: Mode C (`CdjToLink`) Pro DJ Link beat follower steering the Link timeline.
 //! - `midi`: zero-allocation MIDI real-time event encoding and fixed-capacity [`MidiOutputBatch`].
 //! - `link`: [`LinkSession`] trait and microsecond/nanosecond conversion helpers.
 
+pub mod cdj;
 pub mod engine;
 pub mod estimator;
 pub mod link;
@@ -15,6 +17,7 @@ pub mod midi;
 pub mod ring;
 pub mod scheduler;
 
+pub use cdj::{CdjFollower, CDJ_MIN_TIMEOUT_NS};
 pub use engine::{PollResult, SyncEngine};
 pub use estimator::{MidiToLinkEstimator, MIDI_TIMEOUT_NS};
 pub use link::LinkSession;

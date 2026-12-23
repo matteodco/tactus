@@ -360,6 +360,7 @@ const fn direction_to_i32(dir: Direction) -> i32 {
     match dir {
         Direction::LinkToMidi => 0,
         Direction::MidiToLink => 1,
+        Direction::CdjToLink => 2,
     }
 }
 
@@ -470,7 +471,7 @@ fn translate_mcu_command(
             }
             let next = match snap.direction {
                 Direction::LinkToMidi => Direction::MidiToLink,
-                Direction::MidiToLink => Direction::LinkToMidi,
+                Direction::MidiToLink | Direction::CdjToLink => Direction::LinkToMidi,
             };
             Ok((
                 McuCommandKind::ToggleDirection,
@@ -484,8 +485,10 @@ fn translate_mcu_command(
             let dir = match &params[0] {
                 Value::Int(0) | Value::Uint(0) => Direction::LinkToMidi,
                 Value::Int(1) | Value::Uint(1) => Direction::MidiToLink,
+                Value::Int(2) | Value::Uint(2) => Direction::CdjToLink,
                 Value::Str(s) if s == "link_to_midi" => Direction::LinkToMidi,
                 Value::Str(s) if s == "midi_to_link" => Direction::MidiToLink,
+                Value::Str(s) if s == "cdj_to_link" => Direction::CdjToLink,
                 _ => return Err("invalid direction parameter"),
             };
             Ok((

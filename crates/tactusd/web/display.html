@@ -38,8 +38,8 @@
             <button type="button" class="btn btn-step" data-bpm-delta="1">+1</button>
           </div>
           <div id="midi-diag-row" class="d-diag hidden">
-            <div><span class="d-diag-label">MIDI 10s</span><span id="diag-long" class="d-diag-value">--.--</span></div>
-            <div><span class="d-diag-label">Fast 1.5s</span><span id="diag-fast" class="d-diag-value">--.--</span></div>
+            <div><span id="diag-label-1" class="d-diag-label">MIDI 10s</span><span id="diag-long" class="d-diag-value">--.--</span></div>
+            <div><span id="diag-label-2" class="d-diag-label">Fast 1.5s</span><span id="diag-fast" class="d-diag-value">--.--</span></div>
             <div><span class="d-diag-label">Phase Err</span><span id="diag-phase" class="d-diag-value">0.0 ms</span></div>
           </div>
           <div id="beat-strip" class="beat-strip d-beats"></div>
@@ -54,9 +54,10 @@
       <section id="tab-sync" class="d-panel d-grid hidden" data-panel="sync" aria-label="Sync">
         <div class="d-col">
           <div class="section-label">Direction</div>
-          <div class="segmented segmented-2" role="group" aria-label="Sync Direction">
+          <div class="segmented segmented-3" role="group" aria-label="Sync Direction">
             <button type="button" class="seg-btn" data-dir="link_to_midi">Link &rarr; MIDI</button>
             <button type="button" class="seg-btn" data-dir="midi_to_link">MIDI &rarr; Link</button>
+            <button type="button" class="seg-btn" data-dir="cdj_to_link">CDJ &rarr; Link</button>
           </div>
           <div class="section-label">Bar Quantum</div>
           <div class="segmented segmented-4" role="group" aria-label="Bar Quantum">
@@ -92,6 +93,20 @@
           <div id="round-bpm-block" class="switch-row">
             <div><div class="control-title">Round BPM to Integer</div><div class="control-sub">Commit whole BPM to Link</div></div>
             <button id="round-bpm-toggle" type="button" class="switch" role="switch" aria-checked="false" aria-label="Round BPM to Integer"><span class="switch-thumb"></span></button>
+          </div>
+          <div id="cdj-block" class="d-cdj hidden">
+            <div class="port-header">
+              <span class="section-label">Follow Deck</span>
+              <span id="cdj-status" class="port-status port-off">Not listening</span>
+            </div>
+            <div class="segmented d-seg-5" role="group" aria-label="Follow Deck">
+              <button type="button" class="seg-btn" data-cdj-follow="0">Master</button>
+              <button type="button" class="seg-btn" data-cdj-follow="1">1</button>
+              <button type="button" class="seg-btn" data-cdj-follow="2">2</button>
+              <button type="button" class="seg-btn" data-cdj-follow="3">3</button>
+              <button type="button" class="seg-btn" data-cdj-follow="4">4</button>
+            </div>
+            <div id="cdj-players" class="d-cdj-players d-scroll"></div>
           </div>
         </div>
       </section>

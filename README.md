@@ -123,6 +123,8 @@ On WiFi-only boards (such as Pi Zero W / Zero 2 W / 3A+), the script stages ever
 - **`Link → MIDI`:** Ableton Link apps set the tempo and transport; tac•tus generates steady 24 PPQN MIDI Clock (`0xF8`) for your hardware.
 - **`MIDI → Link`:** Incoming MIDI Clock from your selected `MIDI Input` drives Ableton Link. tac•tus smooths hardware jitter over a dual-window tracker, detects deliberate tempo changes automatically, nudges phase gently (`≤ 1 ms` per beat), and returns to `UNLOCKED` if clock stops for `500 ms`.
 
+- **`CDJ → Link` (prototype):** Pioneer DJ CDJs on a Pro DJ Link network drive Ableton Link, and tac•tus generates MIDI Clock and CV from Link as in `Link → MIDI`. Connect the board's Ethernet port to the CDJs' switch (players without a DHCP server use `169.254.x.x` addresses, so the board's `eth0` needs link-local addressing). By default tac•tus follows the **tempo master** (choose a fixed deck under **`Follow Deck`**), takes its tempo directly from the deck's beat packets, aligns the bar downbeat, snaps on hot cues, loops or a new master, and starts/stops transport with the deck. While in this mode tac•tus announces itself on the network as a passive virtual CDJ (device `7`, configurable under `[cdj]`) so the decks send it their play/master status; it never changes anything on the players. Tracks must be analysed in rekordbox, since decks only send beats for tracks with a beat grid.
+
 ### Sync Parameters
 
 - **`Start / Stop Sync`:** When on, MIDI Start (`0xFA`) and Stop (`0xFC`) follow transport state. Turn off to send/track continuous `0xF8` MIDI Clock only.
@@ -227,4 +229,6 @@ tac•tus links against official [`Ableton/link`](vendor/ableton-link/LICENSE.md
 
 **tac•tus** is an independent open-source project and is not affiliated, associated, authorized, endorsed by, or in any way officially connected with **Ableton AG** (<https://www.ableton.com>) or any of its subsidiaries or affiliates.
 
-**Ableton®** and **Link™** (*Ableton Link*) are trademarks of Ableton AG. All other product names, logos, and brands mentioned in this repository—including **Arduino®**, **Raspberry Pi®**, **MIDI®**, **Apple®**, **iPad®**, **iPhone®**, **iOS**, **macOS®**, **Safari®**, **Bonjour®**, **Android™**, and **CME WIDI**—are the property of their respective owners and are used solely to identify technical compatibility.
+**tac•tus** is likewise not affiliated with **AlphaTheta Corporation** or **Pioneer DJ**. Its Pro DJ Link support is an independent implementation based on the publicly documented protocol analysis by Deep Symmetry ("DJ Link Ecosystem Analysis", <https://djl-analysis.deepsymmetry.org/>).
+
+**Ableton®** and **Link™** (*Ableton Link*) are trademarks of Ableton AG. **Pioneer DJ**, **CDJ**, **rekordbox** and **PRO DJ LINK** are trademarks of AlphaTheta Corporation. All other product names, logos, and brands mentioned in this repository—including **Arduino®**, **Raspberry Pi®**, **MIDI®**, **Apple®**, **iPad®**, **iPhone®**, **iOS**, **macOS®**, **Safari®**, **Bonjour®**, **Android™**, and **CME WIDI**—are the property of their respective owners and are used solely to identify technical compatibility.

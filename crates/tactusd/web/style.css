@@ -431,8 +431,16 @@ body {
   grid-template-columns: repeat(2, 1fr);
 }
 
+.segmented-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
 .segmented-4 {
   grid-template-columns: repeat(4, 1fr);
+}
+
+.segmented-5 {
+  grid-template-columns: 1.6fr repeat(4, 1fr);
 }
 
 .seg-btn {

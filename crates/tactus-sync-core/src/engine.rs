@@ -2,6 +2,7 @@
 
 use tactus_protocol::{Direction, LockState, RtCommand, SyncConfig, TelemetrySnapshot};
 
+use crate::cdj::CdjFollower;
 use crate::estimator::MidiToLinkEstimator;
 use crate::link::{ns_to_us, LinkSession};
 use crate::midi::{MidiEvent, MidiOutputBatch, ScheduledMidiEvent};
@@ -27,6 +28,7 @@ pub struct SyncEngine {
     snapshot: TelemetrySnapshot,
     scheduler: LinkToMidiScheduler,
     estimator: MidiToLinkEstimator,
+    cdj: CdjFollower,
     midi_thru_playing: bool,
     midi_in_playing: bool,
 }
@@ -51,6 +53,7 @@ impl SyncEngine {
             snapshot,
             scheduler: LinkToMidiScheduler::new(),
             estimator: MidiToLinkEstimator::new(),
+            cdj: CdjFollower::new(),
             midi_thru_playing: false,
             midi_in_playing: false,
         }
@@ -66,7 +69,7 @@ impl SyncEngine {
     #[must_use]
     pub const fn is_midi_transport_playing(&self) -> bool {
         match self.config.direction {
-            Direction::LinkToMidi => self.scheduler.is_transport_playing(),
+            Direction::LinkToMidi | Direction::CdjToLink => self.scheduler.is_transport_playing(),
             Direction::MidiToLink => self.midi_in_playing,
         }
     }
@@ -89,7 +92,7 @@ impl SyncEngine {
         match cmd {
             RtCommand::SetDirection(dir) => {
                 if self.config.direction != dir {
-                    if self.config.direction == Direction::LinkToMidi {
+                    if self.config.direction.generates_midi_clock() {
                         midi_out = self
                             .scheduler
                             .stop_if_playing(now_ns, self.config.start_stop_sync);
@@ -106,6 +109,7 @@ impl SyncEngine {
                         self.scheduler.reset();
                     }
                     self.estimator.reset();
+                    self.cdj.reset();
                     self.midi_thru_playing = false;
                     self.midi_in_playing = false;
                     self.config.direction = dir;
@@ -118,7 +122,7 @@ impl SyncEngine {
                         self.midi_thru_playing = false;
                         self.midi_in_playing = false;
                     }
-                    if self.config.direction == Direction::LinkToMidi {
+                    if self.config.direction.generates_midi_clock() {
                         midi_out = self.scheduler.on_start_stop_sync_changed(
                             enabled,
                             now_ns,
@@ -163,6 +167,9 @@ impl SyncEngine {
                 Direction::MidiToLink => {
                     self.estimator.request_resync_downbeat();
                 }
+                Direction::CdjToLink => {
+                    self.cdj.request_resync_downbeat();
+                }
             },
             RtCommand::SetLinkTempoManual(bpm) => {
                 if self.config.direction == Direction::LinkToMidi
@@ -189,6 +196,21 @@ impl SyncEngine {
                             link.set_tempo(rounded, ns_to_us(now_ns));
                         }
                     }
+                }
+            }
+            RtCommand::CdjBeat {
+                timestamp_ns,
+                bpm,
+                beat_in_bar,
+            } => {
+                if self.config.direction == Direction::CdjToLink {
+                    self.cdj
+                        .on_beat(timestamp_ns, bpm, beat_in_bar, &self.config, link);
+                }
+            }
+            RtCommand::CdjStopped { timestamp_ns } => {
+                if self.config.direction == Direction::CdjToLink {
+                    self.cdj.on_stopped(timestamp_ns, &self.config, link);
                 }
             }
         }
@@ -277,6 +299,18 @@ impl SyncEngine {
                     next_deadline_ns: Some(next_deadline_ns),
                 }
             }
+            Direction::CdjToLink => {
+                self.cdj.check_timeout(now_ns, &self.config, link);
+                let (midi_out, next_deadline_ns) = self.scheduler.poll(now_ns, &self.config, link);
+                let deadline = match self.cdj.next_timeout_deadline_ns() {
+                    Some(cdj_deadline) => next_deadline_ns.min(cdj_deadline),
+                    None => next_deadline_ns,
+                };
+                PollResult {
+                    midi_out,
+                    next_deadline_ns: Some(deadline),
+                }
+            }
             Direction::MidiToLink => {
                 if self.estimator.check_timeout(now_ns) {
                     self.midi_thru_playing = false;
@@ -295,15 +329,20 @@ impl SyncEngine {
 
     fn refresh_snapshot(&mut self, now_ns: i64, link: &impl LinkSession) {
         let now_us = ns_to_us(now_ns);
+        let (lock_state, phase_error_ms) = if self.config.direction == Direction::CdjToLink {
+            (self.cdj.lock_state(), self.cdj.phase_error_ms())
+        } else {
+            (self.estimator.lock_state(), self.estimator.phase_error_ms())
+        };
         self.snapshot = TelemetrySnapshot {
             direction: self.config.direction,
-            lock_state: self.estimator.lock_state(),
+            lock_state,
             start_stop_sync: self.config.start_stop_sync,
             clock_thru: self.config.clock_thru,
             bpm_link: link.tempo(),
             bpm_midi_long: self.estimator.bpm_midi_long(),
             bpm_midi_fast: self.estimator.bpm_midi_fast(),
-            phase_error_ms: self.estimator.phase_error_ms(),
+            phase_error_ms,
             beat_phase: link.phase_at_time(now_us, self.config.quantum),
             quantum: self.config.quantum,
             link_peers: link.num_peers(),
