@@ -161,7 +161,7 @@ if [[ -n "$KERNEL_DEB" && -f "$KERNEL_DEB" ]]; then
   cp "$KERNEL_DEB" "${BUNDLE_DIR}/kernel/$(basename "$KERNEL_DEB")"
 fi
 
-for subdir in NetworkManager avahi config dnsmasq hostapd modules-load openocd systemd tmpfiles; do
+for subdir in NetworkManager avahi config dnsmasq hostapd modules-load openocd polkit systemd tmpfiles; do
   cp -R "${SYSTEM_DIR}/${subdir}" "${BUNDLE_DIR}/system/${subdir}"
 done
 cp "${SYSTEM_DIR}/scripts/provision-debian.sh" "${BUNDLE_DIR}/system/scripts/provision-debian.sh"

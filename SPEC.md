@@ -71,6 +71,7 @@ Designed for setups where MIDI tempo changes rarely and rock-solid Link BPM stab
   - WebSocket `/ws` pushing telemetry snapshots at `10–15 Hz` (plus immediate push on state/downbeat change).
   - Automatic silent reconnect on `document.visibilitychange` and network resume, immediately hydrating UI from a full state snapshot.
   - Core controls: Direction toggle (`Link → MIDI` / `MIDI → Link`), Start/Stop Sync toggle, Play/Stop transport control (`Link → MIDI`), Round BPM toggle (`MIDI → Link`), BPM & Lock status readout, Link peer count, Downbeat indicator, Latency offset slider (`±50 ms`), MIDI input/output port selectors (up to `8` simultaneous outputs), CV / Audio Sync controls (enable, PPQN, polarity, reset on stop, CV latency offset), Resync button, and feature-detected Screen Wake Lock (`navigator.wakeLock` when available in secure contexts).
+  - Local display UI (`/display`, `display.{html,css,js}`): landscape `800×480` tabbed touchscreen UI sharing `/ws`, served only to loopback peers (other clients get `303 See Other` → `/`). System controls (`GET /api/system`, `POST /api/system/brightness`, `POST /api/system/power`) are likewise loopback-only (remote clients get `{"local":false}` and `403`), and mutating endpoints require `Content-Type: application/json`. Brightness writes `/sys/class/backlight/*/brightness` (group `video`, clamped to `≥10%` of `max_brightness`); `poweroff`/`reboot` run `systemctl --no-ask-password` via logind, authorized for the `tactus` account by `system/polkit/50-tactus-power.rules`.
 
 ## 5. Configuration Schema (`/var/lib/tactus/config.toml`)
 ```toml
@@ -110,4 +111,5 @@ listen_addr = "0.0.0.0:80"
 [mcu_bridge]
 enabled = false                   # true when Zephyr sketch is active
 socket_path = "/var/run/arduino-router.sock"
+
 ```

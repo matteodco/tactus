@@ -18,6 +18,7 @@ mod midi;
 mod rt;
 mod rt_os;
 mod status_led;
+mod system;
 mod web;
 
 use std::env;

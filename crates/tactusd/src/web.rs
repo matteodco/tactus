@@ -5,17 +5,25 @@
 //! embed a `?v=<ui_hash>` FNV-1a digest over *all* assets (including icons) alongside `/healthz`
 //! hash-mismatch auto-reload in `app.js`. WebSocket sockets enable `TCP_NODELAY` so beat-crossing
 //! telemetry pushes reach clients without Nagle delay.
+//!
+//! `/display` (landscape touchscreen UI) and `/api/system*` (backlight brightness and
+//! shutdown/reboot) are for the board's own local display only: handlers require a loopback
+//! peer address (`ConnectInfo`), and mutating endpoints require a JSON body (so cross-site form
+//! posts cannot trigger them).
 
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
+use axum::http::request::Parts;
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::serve::ListenerExt;
 use axum::{Json, Router};
 use tactus_protocol::EngineCommand;
@@ -26,25 +34,52 @@ use tokio::time::MissedTickBehavior;
 
 use crate::control::ControlHandle;
 use crate::log::{log_error, log_info, log_warn};
+use crate::system::{self, PowerAction};
 
 const MAX_WS_CLIENTS: usize = 16;
 const MAX_WS_MSG_BYTES: usize = 4096;
 const WS_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 const WS_CMD_TIMEOUT: Duration = Duration::from_secs(1);
 const WS_PING_INTERVAL: Duration = Duration::from_secs(15);
+// Let the `202 Accepted` response reach the local display before logind tears everything down.
+const POWER_ACTION_DELAY: Duration = Duration::from_millis(400);
 
 const INDEX_HTML: &str = include_str!("../web/index.html");
+const DISPLAY_HTML: &str = include_str!("../web/display.html");
+const DISPLAY_CSS: &str = include_str!("../web/display.css");
+const DISPLAY_JS: &str = include_str!("../web/display.js");
 const STYLE_CSS: &str = include_str!("../web/style.css");
 const APP_JS: &str = include_str!("../web/app.js");
 const MANIFEST_JSON: &str = include_str!("../web/manifest.webmanifest");
 const ICON_SVG: &str = include_str!("../web/icon.svg");
 const APPLE_TOUCH_ICON_PNG: &[u8] = include_bytes!("../web/apple-touch-icon.png");
 
+type PowerExecutor = Arc<dyn Fn(PowerAction) -> std::io::Result<()> + Send + Sync>;
+
+/// Host integration for local-display system controls (overridable in tests).
+#[derive(Clone)]
+pub struct SystemControls {
+    backlight_class_dir: PathBuf,
+    power_enabled: bool,
+    power_exec: PowerExecutor,
+}
+
+impl Default for SystemControls {
+    fn default() -> Self {
+        Self {
+            backlight_class_dir: PathBuf::from(system::BACKLIGHT_CLASS_DIR),
+            power_enabled: system::power_supported(),
+            power_exec: Arc::new(system::run_power_action),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct WebAppState {
     control: ControlHandle,
     shutdown_rx: watch::Receiver<bool>,
     active_ws_clients: Arc<AtomicUsize>,
+    system: SystemControls,
 }
 
 struct WsClientGuard {
@@ -82,6 +117,9 @@ fn ui_asset_hash() -> &'static str {
         let mut h = FNV_OFFSET_BASIS;
         for chunk in [
             INDEX_HTML.as_bytes(),
+            DISPLAY_HTML.as_bytes(),
+            DISPLAY_CSS.as_bytes(),
+            DISPLAY_JS.as_bytes(),
             STYLE_CSS.as_bytes(),
             APP_JS.as_bytes(),
             MANIFEST_JSON.as_bytes(),
@@ -99,33 +137,36 @@ fn ui_asset_hash() -> &'static str {
     })
 }
 
-// Rewrite asset references in `index.html` with `?v=<ui_hash>` and inject `<meta name="tactus-ui-hash">`.
+// Rewrite asset references in an HTML page with `?v=<ui_hash>` and inject `<meta name="tactus-ui-hash">`.
+fn render_html(source: &str) -> Vec<u8> {
+    let hash = ui_asset_hash();
+    let meta = format!("  <meta name=\"tactus-ui-hash\" content=\"{hash}\">\n</head>");
+    let mut html = source.to_string();
+    for (attr, path) in [
+        ("href", "/style.css"),
+        ("src", "/app.js"),
+        ("href", "/display.css"),
+        ("src", "/display.js"),
+        ("href", "/manifest.webmanifest"),
+        ("href", "/icon.svg"),
+        ("href", "/apple-touch-icon.png"),
+    ] {
+        html = html.replace(
+            &format!("{attr}=\"{path}\""),
+            &format!("{attr}=\"{path}?v={hash}\""),
+        );
+    }
+    html.replacen("</head>", &meta, 1).into_bytes()
+}
+
 fn rendered_index_html() -> &'static [u8] {
     static RENDERED: OnceLock<Vec<u8>> = OnceLock::new();
-    RENDERED.get_or_init(|| {
-        let hash = ui_asset_hash();
-        let meta = format!("  <meta name=\"tactus-ui-hash\" content=\"{hash}\">\n</head>");
-        INDEX_HTML
-            .replace(
-                "href=\"/style.css\"",
-                &format!("href=\"/style.css?v={hash}\""),
-            )
-            .replace("src=\"/app.js\"", &format!("src=\"/app.js?v={hash}\""))
-            .replace(
-                "href=\"/manifest.webmanifest\"",
-                &format!("href=\"/manifest.webmanifest?v={hash}\""),
-            )
-            .replace(
-                "href=\"/icon.svg\"",
-                &format!("href=\"/icon.svg?v={hash}\""),
-            )
-            .replace(
-                "href=\"/apple-touch-icon.png\"",
-                &format!("href=\"/apple-touch-icon.png?v={hash}\""),
-            )
-            .replacen("</head>", &meta, 1)
-            .into_bytes()
-    })
+    RENDERED.get_or_init(|| render_html(INDEX_HTML))
+}
+
+fn rendered_display_html() -> &'static [u8] {
+    static RENDERED: OnceLock<Vec<u8>> = OnceLock::new();
+    RENDERED.get_or_init(|| render_html(DISPLAY_HTML))
 }
 
 // Version icon paths inside `/manifest.webmanifest` with `?v=<ui_hash>` for Home Screen launches.
@@ -174,10 +215,19 @@ fn static_asset(
 
 /// Construct the `axum` router serving the embedded mobile UI, REST state, and `/ws`.
 pub fn build_router(control: ControlHandle, shutdown_rx: watch::Receiver<bool>) -> Router {
+    build_router_with_system(control, shutdown_rx, SystemControls::default())
+}
+
+fn build_router_with_system(
+    control: ControlHandle,
+    shutdown_rx: watch::Receiver<bool>,
+    system: SystemControls,
+) -> Router {
     let state = WebAppState {
         control,
         shutdown_rx,
         active_ws_clients: Arc::new(AtomicUsize::new(0)),
+        system,
     };
 
     Router::new()
@@ -220,9 +270,26 @@ pub fn build_router(control: ControlHandle, shutdown_rx: watch::Receiver<bool>) 
                 static_asset("image/png", "public, max-age=86400", APPLE_TOUCH_ICON_PNG)
             }),
         )
+        .route("/display", get(display_page))
+        .route(
+            "/display.css",
+            get(|| async { no_store_asset("text/css; charset=utf-8", DISPLAY_CSS.as_bytes()) }),
+        )
+        .route(
+            "/display.js",
+            get(|| async {
+                no_store_asset(
+                    "application/javascript; charset=utf-8",
+                    DISPLAY_JS.as_bytes(),
+                )
+            }),
+        )
         .route("/api/state", get(api_state))
         .route("/healthz", get(healthz))
         .route("/ws", get(ws_upgrade))
+        .route("/api/system", get(api_system))
+        .route("/api/system/brightness", post(api_system_brightness))
+        .route("/api/system/power", post(api_system_power))
         .with_state(state)
 }
 
@@ -257,7 +324,8 @@ pub async fn spawn_web_server(
     let router = build_router(control, shutdown_rx.clone());
     let mut graceful_rx = shutdown_rx;
     let handle = tokio::spawn(async move {
-        let server = axum::serve(listener, router).with_graceful_shutdown(async move {
+        let service = router.into_make_service_with_connect_info::<SocketAddr>();
+        let server = axum::serve(listener, service).with_graceful_shutdown(async move {
             wait_shutdown(&mut graceful_rx).await;
         });
         if let Err(err) = server.await {
@@ -281,6 +349,155 @@ async fn healthz() -> Response {
             "version": env!("CARGO_PKG_VERSION"),
             "ui_hash": ui_asset_hash(),
         })),
+    )
+        .into_response()
+}
+
+// Only the board's own display (loopback peer) may use system controls; unknown peers are remote.
+fn is_local_peer(parts: &Parts) -> bool {
+    parts
+        .extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .is_some_and(|ConnectInfo(addr)| is_loopback(addr.ip()))
+}
+
+fn is_loopback(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+    }
+}
+
+// The landscape display UI is only served to the board's own screen; other clients get the
+// regular mobile Web UI.
+async fn display_page(parts: Parts) -> Response {
+    if !is_local_peer(&parts) {
+        return (
+            StatusCode::SEE_OTHER,
+            [(header::LOCATION, "/"), (header::CACHE_CONTROL, "no-store")],
+        )
+            .into_response();
+    }
+    no_store_asset("text/html; charset=utf-8", rendered_display_html())
+}
+
+fn system_error(status: StatusCode, message: &str) -> Response {
+    (
+        status,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "error": message })),
+    )
+        .into_response()
+}
+
+async fn read_backlight_info(class_dir: PathBuf) -> Option<system::Backlight> {
+    tokio::task::spawn_blocking(move || {
+        system::find_backlight(&class_dir).and_then(|dev| system::read_backlight(&dev).ok())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+async fn api_system(State(state): State<WebAppState>, parts: Parts) -> Response {
+    if !is_local_peer(&parts) {
+        return (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(serde_json::json!({ "local": false })),
+        )
+            .into_response();
+    }
+    let backlight = read_backlight_info(state.system.backlight_class_dir.clone())
+        .await
+        .map(|b| serde_json::json!({ "brightness": b.brightness, "max": b.max, "min": b.min }));
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({
+            "local": true,
+            "backlight": backlight,
+            "power": state.system.power_enabled,
+        })),
+    )
+        .into_response()
+}
+
+async fn api_system_brightness(
+    State(state): State<WebAppState>,
+    parts: Parts,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    if !is_local_peer(&parts) {
+        return system_error(StatusCode::FORBIDDEN, "local display only");
+    }
+    let Some(value) = body
+        .get("value")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+    else {
+        return system_error(StatusCode::BAD_REQUEST, "expected {\"value\": <integer>}");
+    };
+    let class_dir = state.system.backlight_class_dir.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let dev = system::find_backlight(&class_dir).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "no backlight device")
+        })?;
+        system::write_backlight(&dev, value)
+    })
+    .await;
+    match result {
+        Ok(Ok(applied)) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(serde_json::json!({ "brightness": applied })),
+        )
+            .into_response(),
+        Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => {
+            system_error(StatusCode::NOT_FOUND, "no backlight device")
+        }
+        Ok(Err(err)) => {
+            log_warn!("failed to set backlight brightness: {err}");
+            system_error(StatusCode::INTERNAL_SERVER_ERROR, "brightness write failed")
+        }
+        Err(_) => system_error(StatusCode::INTERNAL_SERVER_ERROR, "brightness task failed"),
+    }
+}
+
+async fn api_system_power(
+    State(state): State<WebAppState>,
+    parts: Parts,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    if !is_local_peer(&parts) {
+        return system_error(StatusCode::FORBIDDEN, "local display only");
+    }
+    if !state.system.power_enabled {
+        return system_error(StatusCode::NOT_IMPLEMENTED, "power control unavailable");
+    }
+    let Some(action) = body
+        .get("action")
+        .and_then(serde_json::Value::as_str)
+        .and_then(PowerAction::parse)
+    else {
+        return system_error(
+            StatusCode::BAD_REQUEST,
+            "expected {\"action\": \"poweroff\" | \"reboot\"}",
+        );
+    };
+    log_info!("local display requested system {}", action.as_str());
+    let exec = Arc::clone(&state.system.power_exec);
+    tokio::spawn(async move {
+        tokio::time::sleep(POWER_ACTION_DELAY).await;
+        match tokio::task::spawn_blocking(move || exec(action)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => log_error!("system {} failed: {err}", action.as_str()),
+            Err(err) => log_error!("system {} task failed: {err}", action.as_str()),
+        }
+    });
+    (
+        StatusCode::ACCEPTED,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "action": action.as_str() })),
     )
         .into_response()
 }
@@ -787,6 +1004,9 @@ mod tests {
         let mut expected = vec![
             "app.js".to_string(),
             "apple-touch-icon.png".to_string(),
+            "display.css".to_string(),
+            "display.html".to_string(),
+            "display.js".to_string(),
             "icon.svg".to_string(),
             "index.html".to_string(),
             "manifest.webmanifest".to_string(),
@@ -797,5 +1017,274 @@ mod tests {
             on_disk, expected,
             "new asset added to crates/tactusd/web/ must be embedded and hashed in ui_asset_hash()"
         );
+    }
+
+    struct RouterServer {
+        conn_tx: mpsc::UnboundedSender<UnixStream>,
+        _handle: JoinHandle<()>,
+    }
+
+    impl RouterServer {
+        fn spawn(router: Router) -> Self {
+            let (conn_tx, conn_rx) = mpsc::unbounded_channel();
+            let handle = tokio::spawn(async move {
+                let _ = axum::serve(PairListener { rx: conn_rx }, router).await;
+            });
+            Self {
+                conn_tx,
+                _handle: handle,
+            }
+        }
+
+        async fn request(
+            &self,
+            method: &str,
+            path: &str,
+            content_type: &str,
+            body: &str,
+        ) -> (String, String) {
+            let (mut client, server) = UnixStream::pair().expect("create unix stream pair");
+            self.conn_tx.send(server).expect("send accepted stream");
+            let req = format!(
+                "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+                 Content-Type: {content_type}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            client.write_all(req.as_bytes()).await.expect("write req");
+            let mut raw = Vec::new();
+            client.read_to_end(&mut raw).await.expect("read resp");
+            let text = String::from_utf8_lossy(&raw).to_string();
+            let (head, body) = text.split_once("\r\n\r\n").expect("HTTP header separator");
+            (
+                head.lines().next().unwrap_or_default().to_string(),
+                body.to_string(),
+            )
+        }
+    }
+
+    fn system_test_router(
+        peer: Option<SocketAddr>,
+        backlight_class_dir: PathBuf,
+    ) -> (Router, std::sync::mpsc::Receiver<PowerAction>) {
+        let (state_tx, state_rx) = watch::channel(AppState::default());
+        std::mem::forget(state_tx);
+        let (cmd_tx, cmd_rx) = mpsc::channel(4);
+        std::mem::forget(cmd_rx);
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (power_tx, power_rx) = std::sync::mpsc::channel();
+        let power_tx = std::sync::Mutex::new(power_tx);
+        let system = SystemControls {
+            backlight_class_dir,
+            power_enabled: true,
+            power_exec: Arc::new(move |action| {
+                power_tx
+                    .lock()
+                    .expect("power tx")
+                    .send(action)
+                    .expect("record power action");
+                Ok(())
+            }),
+        };
+        let mut router =
+            build_router_with_system(ControlHandle { state_rx, cmd_tx }, shutdown_rx, system);
+        if let Some(addr) = peer {
+            router = router.layer(axum::Extension(ConnectInfo(addr)));
+        }
+        (router, power_rx)
+    }
+
+    fn fake_backlight_dir(name: &str) -> PathBuf {
+        let class_dir =
+            std::env::temp_dir().join(format!("tactus-web-bl-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&class_dir);
+        let dev = class_dir.join("10-0045");
+        std::fs::create_dir_all(&dev).expect("create fake backlight");
+        std::fs::write(dev.join("brightness"), "200\n").expect("write brightness");
+        std::fs::write(dev.join("max_brightness"), "255\n").expect("write max");
+        class_dir
+    }
+
+    #[tokio::test]
+    async fn system_controls_are_hidden_and_refused_for_remote_clients() {
+        let class_dir = fake_backlight_dir("remote");
+        for peer in [None, Some(SocketAddr::from(([10, 42, 0, 23], 50123)))] {
+            let (router, power_rx) = system_test_router(peer, class_dir.clone());
+            let srv = RouterServer::spawn(router);
+
+            let (status, body) = srv.request("GET", "/api/system", "text/plain", "").await;
+            assert!(status.contains("200"), "{status}");
+            assert_eq!(body, r#"{"local":false}"#);
+
+            let (status, _) = srv
+                .request(
+                    "POST",
+                    "/api/system/brightness",
+                    "application/json",
+                    r#"{"value":30}"#,
+                )
+                .await;
+            assert!(status.contains("403"), "{status}");
+            let (status, _) = srv
+                .request(
+                    "POST",
+                    "/api/system/power",
+                    "application/json",
+                    r#"{"action":"poweroff"}"#,
+                )
+                .await;
+            assert!(status.contains("403"), "{status}");
+
+            tokio::time::sleep(POWER_ACTION_DELAY * 2).await;
+            assert!(
+                power_rx.try_recv().is_err(),
+                "remote client must never trigger power actions"
+            );
+        }
+        let brightness =
+            std::fs::read_to_string(class_dir.join("10-0045/brightness")).expect("read");
+        assert_eq!(
+            brightness.trim(),
+            "200",
+            "remote client must never change brightness"
+        );
+        let _ = std::fs::remove_dir_all(&class_dir);
+    }
+
+    #[tokio::test]
+    async fn system_controls_work_for_the_local_display() {
+        let class_dir = fake_backlight_dir("local");
+        for loopback in [
+            SocketAddr::from(([127, 0, 0, 1], 40000)),
+            "[::ffff:127.0.0.1]:40001"
+                .parse()
+                .expect("v4-mapped loopback"),
+        ] {
+            std::fs::write(class_dir.join("10-0045/brightness"), "200\n")
+                .expect("reset brightness");
+            let (router, power_rx) = system_test_router(Some(loopback), class_dir.clone());
+            let srv = RouterServer::spawn(router);
+
+            let (status, body) = srv.request("GET", "/api/system", "text/plain", "").await;
+            assert!(status.contains("200"), "{status}");
+            let json: serde_json::Value = serde_json::from_str(&body).expect("system json");
+            assert_eq!(json["local"], true);
+            assert_eq!(json["power"], true);
+            assert_eq!(json["backlight"]["brightness"], 200);
+            assert_eq!(json["backlight"]["max"], 255);
+            assert_eq!(json["backlight"]["min"], 26);
+
+            // Below-minimum requests clamp so the panel never goes fully dark.
+            let (status, body) = srv
+                .request(
+                    "POST",
+                    "/api/system/brightness",
+                    "application/json",
+                    r#"{"value":0}"#,
+                )
+                .await;
+            assert!(status.contains("200"), "{status}");
+            assert_eq!(body, r#"{"brightness":26}"#);
+
+            // Form posts (cross-site CSRF shape) and malformed bodies are rejected.
+            let (status, _) = srv
+                .request(
+                    "POST",
+                    "/api/system/power",
+                    "application/x-www-form-urlencoded",
+                    "action=reboot",
+                )
+                .await;
+            assert!(status.contains("415"), "{status}");
+            let (status, _) = srv
+                .request(
+                    "POST",
+                    "/api/system/power",
+                    "application/json",
+                    r#"{"action":"halt"}"#,
+                )
+                .await;
+            assert!(status.contains("400"), "{status}");
+
+            let (status, body) = srv
+                .request(
+                    "POST",
+                    "/api/system/power",
+                    "application/json",
+                    r#"{"action":"reboot"}"#,
+                )
+                .await;
+            assert!(status.contains("202"), "{status}");
+            assert_eq!(body, r#"{"action":"reboot"}"#);
+            let action = tokio::task::spawn_blocking(move || {
+                power_rx
+                    .recv_timeout(Duration::from_secs(3))
+                    .expect("power action executed")
+            })
+            .await
+            .expect("join");
+            assert_eq!(action, PowerAction::Reboot);
+        }
+        let brightness =
+            std::fs::read_to_string(class_dir.join("10-0045/brightness")).expect("read");
+        assert_eq!(brightness.trim(), "26");
+        let _ = std::fs::remove_dir_all(&class_dir);
+    }
+
+    #[tokio::test]
+    async fn display_ui_is_served_to_the_local_display_only() {
+        let class_dir = fake_backlight_dir("display");
+        let hash = ui_asset_hash();
+
+        let (router, _rx) = system_test_router(
+            Some(SocketAddr::from(([127, 0, 0, 1], 40010))),
+            class_dir.clone(),
+        );
+        let srv = RouterServer::spawn(router);
+        let (status, body) = srv.request("GET", "/display", "text/plain", "").await;
+        assert!(status.contains("200"), "{status}");
+        assert!(body.contains(&format!("src=\"/display.js?v={hash}\"")));
+        assert!(body.contains(&format!("href=\"/display.css?v={hash}\"")));
+        assert!(body.contains(&format!("href=\"/style.css?v={hash}\"")));
+        assert!(body.contains(&format!(
+            "<meta name=\"tactus-ui-hash\" content=\"{hash}\">"
+        )));
+        assert!(body.contains("not affiliated with Ableton AG"));
+        let (status, body) = srv.request("GET", "/display.js", "text/plain", "").await;
+        assert!(status.contains("200"), "{status}");
+        assert!(body.contains("/api/system/power"));
+        let (status, _) = srv.request("GET", "/display.css", "text/plain", "").await;
+        assert!(status.contains("200"), "{status}");
+
+        for peer in [None, Some(SocketAddr::from(([192, 168, 2, 1], 50200)))] {
+            let (router, _rx) = system_test_router(peer, class_dir.clone());
+            let srv = RouterServer::spawn(router);
+            let (status, _) = srv.request("GET", "/display", "text/plain", "").await;
+            assert!(
+                status.contains("303"),
+                "remote /display must redirect: {status}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&class_dir);
+    }
+
+    #[tokio::test]
+    async fn local_display_without_backlight_reports_none() {
+        let empty = std::env::temp_dir().join(format!("tactus-web-bl-none-{}", std::process::id()));
+        let (router, _power_rx) =
+            system_test_router(Some(SocketAddr::from(([127, 0, 0, 1], 40002))), empty);
+        let srv = RouterServer::spawn(router);
+        let (_, body) = srv.request("GET", "/api/system", "text/plain", "").await;
+        let json: serde_json::Value = serde_json::from_str(&body).expect("system json");
+        assert_eq!(json["local"], true);
+        assert!(json["backlight"].is_null());
+        let (status, _) = srv
+            .request(
+                "POST",
+                "/api/system/brightness",
+                "application/json",
+                r#"{"value":100}"#,
+            )
+            .await;
+        assert!(status.contains("404"), "{status}");
     }
 }

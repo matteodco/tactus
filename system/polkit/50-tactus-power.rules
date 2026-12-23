@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: MPL-2.0
+// Allow the unprivileged 'tactus' daemon account to power off or reboot the board via logind
+// (Web UI "Display & Power" card, served to the board's own local display only). Grants
+// nothing else.
+polkit.addRule(function (action, subject) {
+  if (subject.user !== "tactus") {
+    return polkit.Result.NOT_HANDLED;
+  }
+  switch (action.id) {
+    case "org.freedesktop.login1.power-off":
+    case "org.freedesktop.login1.power-off-multiple-sessions":
+    case "org.freedesktop.login1.reboot":
+    case "org.freedesktop.login1.reboot-multiple-sessions":
+      return polkit.Result.YES;
+    default:
+      return polkit.Result.NOT_HANDLED;
+  }
+});

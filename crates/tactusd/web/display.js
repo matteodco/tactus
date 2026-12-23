@@ -1,0 +1,1081 @@
+// tac•tus local display UI (landscape touchscreen). Shares the /ws protocol with app.js.
+(() => {
+  "use strict";
+
+  const BACKOFF_MS = [250, 500, 1000, 2000];
+  const STALE_TIMEOUT_MS = 6000;
+  const WATCHDOG_INTERVAL_MS = 2000;
+  const DRAG_SETTLE_MS = 250;
+  const OFFSET_THROTTLE_MS = 50;
+  const MAX_MIDI_OUTPUTS = 8;
+  const PHASE_SNAP_MS = 35;
+  const PHASE_BLEND_ALPHA = 0.35;
+  const BACKWARD_GUARD_MS = 25;
+  const BRIGHTNESS_THROTTLE_MS = 60;
+  const POWER_CONFIRM_MS = 4000;
+  const TAB_STORAGE_KEY = "tactus-display-tab";
+
+  const localUiHash =
+    document.querySelector('meta[name="tactus-ui-hash"]')?.getAttribute("content") || "";
+
+  const $ = (id) => document.getElementById(id);
+  const all = (selector) => Array.from(document.querySelectorAll(selector));
+
+  const els = {
+    brandDot: $("brand-dot"),
+    connPill: $("conn-pill"),
+    peersPill: $("peers-pill"),
+    dirLabel: $("dir-label"),
+    transportBadge: $("transport-badge"),
+    lockBadge: $("lock-badge"),
+    bpmValue: $("bpm-value"),
+    bpmNudgeRow: $("bpm-nudge-row"),
+    bpmStepButtons: all("[data-bpm-delta]"),
+    midiDiagRow: $("midi-diag-row"),
+    diagLong: $("diag-long"),
+    diagFast: $("diag-fast"),
+    diagPhase: $("diag-phase"),
+    beatStrip: $("beat-strip"),
+    phaseBarFill: $("phase-bar-fill"),
+    playStopBtn: $("play-stop-btn"),
+    resyncBtn: $("resync-btn"),
+    dirButtons: all("[data-dir]"),
+    quantumButtons: all("[data-quantum]"),
+    startStopToggle: $("start-stop-toggle"),
+    clockThruBlock: $("clock-thru-block"),
+    clockThruToggle: $("clock-thru-toggle"),
+    roundBpmBlock: $("round-bpm-block"),
+    roundBpmToggle: $("round-bpm-toggle"),
+    offsetReadout: $("offset-readout"),
+    offsetReset: $("offset-reset"),
+    offsetMinus: $("offset-minus"),
+    offsetPlus: $("offset-plus"),
+    offsetSlider: $("offset-slider"),
+    midiInSelect: $("midi-in"),
+    midiInStatus: $("midi-in-status"),
+    midiOutList: $("midi-out-list"),
+    midiOutStatus: $("midi-out-status"),
+    midiEmptyHint: $("midi-empty-hint"),
+    cvEnableToggle: $("cv-enable-toggle"),
+    cvStatusSub: $("cv-status-sub"),
+    cvPpqnButtons: all("[data-cv-ppqn]"),
+    cvBipolarButtons: all("[data-cv-bipolar]"),
+    cvResetStopToggle: $("cv-reset-stop-toggle"),
+    cvOffsetReadout: $("cv-offset-readout"),
+    cvOffsetReset: $("cv-offset-reset"),
+    cvOffsetMinus: $("cv-offset-minus"),
+    cvOffsetPlus: $("cv-offset-plus"),
+    cvOffsetSlider: $("cv-offset-slider"),
+    brightnessBlock: $("brightness-block"),
+    brightnessSlider: $("brightness-slider"),
+    brightnessReadout: $("brightness-readout"),
+    systemUnavailable: $("system-unavailable"),
+    powerBlock: $("power-block"),
+    powerButtons: all("[data-power-action]"),
+    powerStatus: $("power-status"),
+    powerOverlay: $("power-overlay"),
+    powerOverlayText: $("power-overlay-text"),
+    tabs: all("[data-tab]"),
+    panels: all("[data-panel]"),
+  };
+
+  let ws = null;
+  let reconnectAttempt = 0;
+  let reconnectTimer = null;
+  let lastMessageAt = 0;
+  let latestState = null;
+  let lastRenderedBeats = 0;
+  let lastActiveBeatIdx = -1;
+  let phaseRafId = null;
+  const phaseClock = {
+    valid: false,
+    anchorPhase: 0,
+    anchorTimeMs: 0,
+    bpm: 120,
+    quantum: 4,
+    beatCount: 4,
+  };
+  let lastInSignature = null;
+  let lastOutSignature = null;
+  let resyncTimer = null;
+  let brightnessTimer = null;
+  let brightnessPending = null;
+  let brightnessDragging = false;
+  let powerArmed = null;
+  let powerArmTimer = null;
+
+  // ---------------------------------------------------------------- tabs
+
+  function showTab(name) {
+    const known = els.tabs.some((tab) => tab.dataset.tab === name);
+    const target = known ? name : "play";
+    for (const tab of els.tabs) {
+      const active = tab.dataset.tab === target;
+      tab.classList.toggle("active", active);
+      tab.setAttribute("aria-selected", String(active));
+    }
+    for (const panel of els.panels) {
+      panel.classList.toggle("hidden", panel.dataset.panel !== target);
+    }
+    try {
+      window.sessionStorage.setItem(TAB_STORAGE_KEY, target);
+    } catch (_err) {
+      // Ignore storage restrictions.
+    }
+    if (target === "system") {
+      void refreshSystemControls();
+    } else {
+      disarmPower();
+    }
+  }
+
+  // ------------------------------------------------------- connection
+
+  function setConnectionStatus(status) {
+    if (status === "live") {
+      els.connPill.textContent = "LIVE";
+      els.connPill.className = "pill pill-live";
+    } else if (status === "offline") {
+      els.connPill.textContent = "OFFLINE";
+      els.connPill.className = "pill pill-offline";
+    } else {
+      els.connPill.textContent = "RECONNECTING";
+      els.connPill.className = "pill pill-reconnecting";
+    }
+  }
+
+  function clearReconnectTimer() {
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  }
+
+  function scheduleReconnect(immediate) {
+    clearReconnectTimer();
+    const delay = immediate ? 0 : BACKOFF_MS[Math.min(reconnectAttempt, BACKOFF_MS.length - 1)];
+    reconnectAttempt += 1;
+    setConnectionStatus("reconnecting");
+    reconnectTimer = setTimeout(connectWebSocket, delay);
+  }
+
+  function closeSocketCleanly() {
+    if (!ws) {
+      return;
+    }
+    const socket = ws;
+    ws = null;
+    socket.onopen = null;
+    socket.onmessage = null;
+    socket.onerror = null;
+    socket.onclose = null;
+    try {
+      socket.close();
+    } catch (_err) {
+      // Ignore close errors.
+    }
+  }
+
+  async function checkUiVersion() {
+    if (!localUiHash) {
+      return;
+    }
+    try {
+      const resp = await fetch("/healthz", { cache: "no-store" });
+      if (!resp.ok) {
+        return;
+      }
+      const data = await resp.json();
+      const remoteHash = typeof data?.ui_hash === "string" ? data.ui_hash : "";
+      if (!remoteHash || remoteHash === localUiHash) {
+        return;
+      }
+      const reloadKey = `tactus-display-reloaded-${remoteHash}`;
+      let alreadyTried = false;
+      try {
+        alreadyTried = window.sessionStorage.getItem(reloadKey) === "1";
+        if (!alreadyTried) {
+          window.sessionStorage.setItem(reloadKey, "1");
+        }
+      } catch (_err) {
+        // Ignore storage restrictions and reload once.
+      }
+      if (!alreadyTried) {
+        window.location.reload();
+      }
+    } catch (_err) {
+      // Ignore transient network errors during reconnect.
+    }
+  }
+
+  function connectWebSocket() {
+    clearReconnectTimer();
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+    closeSocketCleanly();
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const socket = new WebSocket(`${proto}//${window.location.host}/ws`);
+    ws = socket;
+    setConnectionStatus("reconnecting");
+
+    socket.onopen = () => {
+      if (ws !== socket) {
+        return;
+      }
+      reconnectAttempt = 0;
+      lastMessageAt = Date.now();
+      setConnectionStatus("live");
+      void checkUiVersion();
+      void refreshSystemControls();
+    };
+    socket.onmessage = (event) => {
+      if (ws !== socket) {
+        return;
+      }
+      lastMessageAt = Date.now();
+      try {
+        renderState(JSON.parse(event.data));
+      } catch (_err) {
+        // Ignore malformed payloads.
+      }
+    };
+    socket.onerror = () => {
+      if (ws === socket) {
+        setConnectionStatus("reconnecting");
+      }
+    };
+    socket.onclose = () => {
+      if (ws !== socket) {
+        return;
+      }
+      ws = null;
+      stopPhaseLoop(true);
+      scheduleReconnect(false);
+    };
+  }
+
+  function sendCommand(cmd) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    try {
+      ws.send(JSON.stringify(cmd));
+      return true;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function sendMidiPorts(input, outputs) {
+    const sent = sendCommand({ select_midi_ports: { input, outputs } });
+    if (sent && latestState) {
+      latestState.midi_input_match = input;
+      latestState.midi_output_matches = outputs.slice();
+    }
+    return sent;
+  }
+
+  // ------------------------------------------------------------ helpers
+
+  function formatSignedMs(value) {
+    const rounded = Math.round(value * 2) / 2;
+    const prefix = rounded > 0 ? "+" : "";
+    return `${prefix}${rounded.toFixed(1)} ms`;
+  }
+
+  function snapHalfMs(value) {
+    const clamped = Math.max(-50, Math.min(50, Number.isFinite(value) ? value : 0));
+    return Math.round(clamped * 2) / 2;
+  }
+
+  function clampBpm(value) {
+    return Math.max(20, Math.min(300, Math.round(value * 10) / 10));
+  }
+
+  function setSwitch(el, on) {
+    el.setAttribute("aria-checked", String(Boolean(on)));
+  }
+
+  function bindSwitch(el, command) {
+    el.addEventListener("click", () => {
+      const next = el.getAttribute("aria-checked") !== "true";
+      if (sendCommand({ [command]: next })) {
+        setSwitch(el, next);
+      }
+    });
+  }
+
+  // ------------------------------------------------------- MIDI ports
+
+  function matchesRule(port, rule) {
+    const needle = rule.trim().toLowerCase();
+    if (!needle) {
+      return false;
+    }
+    if (port.id === rule.trim()) {
+      return true;
+    }
+    const combined = `${port.card_name} ${port.port_name}`.toLowerCase();
+    return (
+      port.id.toLowerCase().includes(needle) ||
+      port.card_name.toLowerCase().includes(needle) ||
+      port.port_name.toLowerCase().includes(needle) ||
+      combined.includes(needle)
+    );
+  }
+
+  function persistentMatchValue(port, eligiblePorts) {
+    for (const candidate of [port.port_name, `${port.card_name} ${port.port_name}`, port.id]) {
+      const trimmed = candidate.trim();
+      if (trimmed && eligiblePorts.filter((p) => matchesRule(p, trimmed)).length === 1) {
+        return trimmed;
+      }
+    }
+    return port.id;
+  }
+
+  function findMatchedPort(eligiblePorts, rule) {
+    const trimmed = rule.trim();
+    if (!trimmed) {
+      return null;
+    }
+    return (
+      eligiblePorts.find((p) => p.id === trimmed) ||
+      eligiblePorts.find((p) => matchesRule(p, trimmed)) ||
+      null
+    );
+  }
+
+  function formatPortTitle(port) {
+    const card = port.card_name.trim();
+    const name = port.port_name.trim();
+    if (!card || name.toLowerCase().startsWith(card.toLowerCase())) {
+      return name || port.id;
+    }
+    return `${card} — ${name}`;
+  }
+
+  function setPortStatus(el, text, kind) {
+    el.textContent = text;
+    el.className = `port-status port-${kind}`;
+  }
+
+  function renderInputPortSelect(state) {
+    const eligible = (state.available_midi_ports || []).filter((p) => p.can_read);
+    const selectedId = state.selected_midi_input || null;
+    const matchRule = state.midi_input_match || "";
+
+    if (selectedId) {
+      setPortStatus(els.midiInStatus, `Attached (${selectedId})`, "ok");
+    } else if (matchRule) {
+      setPortStatus(els.midiInStatus, `Waiting for "${matchRule}"`, "wait");
+    } else {
+      setPortStatus(els.midiInStatus, "Disabled", "off");
+    }
+
+    const sig = JSON.stringify({
+      eligible: eligible.map((p) => [p.id, p.card_name, p.port_name]),
+      selectedId,
+      matchRule,
+    });
+    if (sig === lastInSignature) {
+      return;
+    }
+    lastInSignature = sig;
+
+    els.midiInSelect.innerHTML = "";
+    const noneOpt = document.createElement("option");
+    noneOpt.value = "";
+    noneOpt.textContent = "Disabled (None)";
+    els.midiInSelect.appendChild(noneOpt);
+
+    let chosenValue = "";
+    let matched = false;
+    for (const port of eligible) {
+      const opt = document.createElement("option");
+      opt.value = persistentMatchValue(port, eligible);
+      opt.textContent = `${formatPortTitle(port)} (${port.id})`;
+      if (selectedId && port.id === selectedId) {
+        chosenValue = opt.value;
+        matched = true;
+      }
+      els.midiInSelect.appendChild(opt);
+    }
+    if (!matched && matchRule) {
+      const waitOpt = document.createElement("option");
+      waitOpt.value = matchRule;
+      waitOpt.textContent = `Waiting for "${matchRule}" (unplugged)`;
+      els.midiInSelect.appendChild(waitOpt);
+      chosenValue = matchRule;
+    }
+    els.midiInSelect.value = chosenValue;
+  }
+
+  function portRow(tagName, className, titleText, subText) {
+    const row = document.createElement(tagName);
+    row.className = className;
+    const main = document.createElement("div");
+    main.className = "port-row-main";
+    const title = document.createElement("span");
+    title.className = "port-row-name";
+    title.textContent = titleText;
+    const sub = document.createElement("span");
+    sub.className = "port-row-sub";
+    sub.textContent = subText;
+    main.append(title, sub);
+    const meta = document.createElement("div");
+    meta.className = "port-row-meta";
+    row.append(main, meta);
+    return { row, meta };
+  }
+
+  function addTag(meta, className, text) {
+    const tag = document.createElement("span");
+    tag.className = `port-tag ${className}`;
+    tag.textContent = text;
+    meta.appendChild(tag);
+  }
+
+  function toggleOutput(port) {
+    const input = latestState ? latestState.midi_input_match || "" : "";
+    const rules = latestState ? latestState.midi_output_matches || [] : [];
+    const eligible = (latestState ? latestState.available_midi_ports || [] : []).filter(
+      (p) => p.can_write
+    );
+    const isSelected = rules.some((rule) => findMatchedPort(eligible, rule)?.id === port.id);
+    let next;
+    if (isSelected) {
+      next = rules.filter((rule) => findMatchedPort(eligible, rule)?.id !== port.id);
+    } else {
+      if (rules.length >= MAX_MIDI_OUTPUTS) {
+        return;
+      }
+      next = [...rules, persistentMatchValue(port, eligible)];
+    }
+    sendMidiPorts(input, next);
+  }
+
+  function renderOutputPortList(state) {
+    const eligible = (state.available_midi_ports || []).filter((p) => p.can_write);
+    const selectedIds = state.selected_midi_outputs || [];
+    const matchRules = state.midi_output_matches || [];
+    const isMidiToLink = state.telemetry?.direction === "midi_to_link";
+    const clockThru = Boolean(state.telemetry?.clock_thru);
+    const selectedInputId = state.selected_midi_input || null;
+    const matchedByRule = matchRules.map((rule) => findMatchedPort(eligible, rule));
+    const unmatchedRules = matchRules.filter((_rule, idx) => !matchedByRule[idx]);
+
+    if (selectedIds.length > 0 && unmatchedRules.length > 0) {
+      setPortStatus(els.midiOutStatus, `${selectedIds.length} attached, ${unmatchedRules.length} waiting`, "ok");
+    } else if (selectedIds.length > 0) {
+      setPortStatus(els.midiOutStatus, `${selectedIds.length} attached`, "ok");
+    } else if (matchRules.length > 0) {
+      setPortStatus(els.midiOutStatus, `Waiting (${matchRules.length})`, "wait");
+    } else {
+      setPortStatus(els.midiOutStatus, "Disabled", "off");
+    }
+
+    const sig = JSON.stringify({
+      eligible: eligible.map((p) => [p.id, p.card_name, p.port_name]),
+      selectedIds,
+      matchRules,
+      selectedInputId,
+      isMidiToLink,
+      clockThru,
+    });
+    if (sig === lastOutSignature) {
+      return;
+    }
+    lastOutSignature = sig;
+    els.midiOutList.innerHTML = "";
+
+    if (eligible.length === 0 && unmatchedRules.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "control-sub";
+      empty.textContent = "No writable MIDI outputs connected.";
+      els.midiOutList.appendChild(empty);
+      return;
+    }
+
+    for (const port of eligible) {
+      const isAttached = selectedIds.includes(port.id);
+      const isSelected = isAttached || matchedByRule.some((m) => m && m.id === port.id);
+      const atLimit = !isSelected && matchRules.length >= MAX_MIDI_OUTPUTS;
+      const { row, meta } = portRow(
+        "button",
+        `port-row${isSelected ? " selected" : ""}${atLimit ? " disabled" : ""}`,
+        formatPortTitle(port),
+        port.id
+      );
+      row.type = "button";
+      row.disabled = atLimit;
+      row.setAttribute("aria-pressed", String(isSelected));
+      if (isAttached) {
+        if (isMidiToLink && selectedInputId && port.id === selectedInputId) {
+          addTag(meta, "tag-loop", "IN · loop blocked");
+        } else if (isMidiToLink && clockThru) {
+          addTag(meta, "tag-relay", "Relay");
+        } else if (isMidiToLink) {
+          addTag(meta, "tag-idle", "Idle");
+        } else {
+          addTag(meta, "tag-active", "Active");
+        }
+      } else if (isSelected) {
+        addTag(meta, "tag-wait", "Attaching");
+      } else if (atLimit) {
+        addTag(meta, "tag-idle", "Max 8");
+      }
+      const check = document.createElement("span");
+      check.className = "port-check";
+      check.setAttribute("aria-hidden", "true");
+      check.textContent = "✓";
+      meta.appendChild(check);
+      row.addEventListener("click", () => toggleOutput(port));
+      els.midiOutList.appendChild(row);
+    }
+
+    for (const rule of unmatchedRules) {
+      const { row, meta } = portRow(
+        "div",
+        "port-row unplugged",
+        rule,
+        "Unplugged — auto-attaches when reconnected"
+      );
+      addTag(meta, "tag-wait", "Waiting");
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "port-remove-btn";
+      removeBtn.textContent = "Remove";
+      removeBtn.addEventListener("click", () => {
+        const input = latestState ? latestState.midi_input_match || "" : "";
+        const rules = latestState ? latestState.midi_output_matches || [] : matchRules;
+        sendMidiPorts(input, rules.filter((r) => r !== rule));
+      });
+      meta.appendChild(removeBtn);
+      els.midiOutList.appendChild(row);
+    }
+  }
+
+  // ------------------------------------------------- beat / phase clock
+
+  function rebuildBeatStrip(beatCount) {
+    els.beatStrip.innerHTML = "";
+    els.beatStrip.style.gridTemplateColumns = `repeat(${Math.min(beatCount, 8)}, 1fr)`;
+    for (let i = 0; i < beatCount; i += 1) {
+      const cell = document.createElement("div");
+      cell.className = "beat-cell";
+      cell.textContent = String(i + 1);
+      els.beatStrip.appendChild(cell);
+    }
+    lastRenderedBeats = beatCount;
+    lastActiveBeatIdx = -1;
+  }
+
+  function wrapPhase(phase, quantum) {
+    return ((phase % quantum) + quantum) % quantum;
+  }
+
+  function shortestPhaseDelta(target, current, quantum) {
+    let delta = wrapPhase(target - current, quantum);
+    if (delta > quantum * 0.5) {
+      delta -= quantum;
+    }
+    return delta;
+  }
+
+  function predictPhase(nowMs) {
+    const dtMs = Math.max(0, nowMs - phaseClock.anchorTimeMs);
+    return wrapPhase(
+      phaseClock.anchorPhase + dtMs * (phaseClock.bpm / 60000),
+      phaseClock.quantum
+    );
+  }
+
+  function syncPhaseClock(t, nowMs) {
+    const quantum = Number.isFinite(t.quantum) && t.quantum > 0 ? t.quantum : 4;
+    const beatCount = Math.max(1, Math.min(16, Math.round(quantum)));
+    const bpm = Number.isFinite(t.bpm_link) && t.bpm_link > 0 ? t.bpm_link : 120;
+    const serverPhase = wrapPhase(Number.isFinite(t.beat_phase) ? t.beat_phase : 0, quantum);
+
+    if (
+      !phaseClock.valid ||
+      Math.abs(quantum - phaseClock.quantum) > 1e-6 ||
+      Math.abs(bpm - phaseClock.bpm) > 0.05
+    ) {
+      Object.assign(phaseClock, {
+        valid: true,
+        anchorPhase: serverPhase,
+        anchorTimeMs: nowMs,
+        bpm,
+        quantum,
+        beatCount,
+      });
+      return;
+    }
+
+    const predicted = predictPhase(nowMs);
+    const errBeats = shortestPhaseDelta(serverPhase, predicted, quantum);
+    const errMs = (errBeats * 60000) / bpm;
+    const predBeat = Math.floor(predicted) % beatCount;
+    const serverBeat = Math.floor(serverPhase) % beatCount;
+
+    let nextPhase;
+    if (Math.abs(errMs) > PHASE_SNAP_MS || (errBeats > 0 && serverBeat !== predBeat)) {
+      nextPhase = serverPhase;
+    } else if (errBeats < 0 && serverBeat !== predBeat && Math.abs(errMs) <= BACKWARD_GUARD_MS) {
+      nextPhase = predBeat;
+    } else {
+      nextPhase = wrapPhase(predicted + errBeats * PHASE_BLEND_ALPHA, quantum);
+    }
+    Object.assign(phaseClock, {
+      anchorPhase: nextPhase,
+      anchorTimeMs: nowMs,
+      bpm,
+      quantum,
+      beatCount,
+    });
+  }
+
+  function paintPhase(phase) {
+    if (phaseClock.beatCount !== lastRenderedBeats) {
+      rebuildBeatStrip(phaseClock.beatCount);
+    }
+    const activeIdx = Math.min(phaseClock.beatCount - 1, Math.max(0, Math.floor(phase)));
+    if (activeIdx !== lastActiveBeatIdx) {
+      const cells = els.beatStrip.children;
+      for (let i = 0; i < cells.length; i += 1) {
+        cells[i].classList.toggle("active", i === activeIdx);
+        cells[i].classList.toggle("downbeat", i === 0 && activeIdx === 0);
+      }
+      els.brandDot.classList.toggle(
+        "downbeat",
+        activeIdx === 0 && Boolean(latestState?.telemetry?.is_playing)
+      );
+      lastActiveBeatIdx = activeIdx;
+    }
+    const progress = Math.max(0, Math.min(1, phase / phaseClock.quantum));
+    els.phaseBarFill.style.transform = `scaleX(${progress.toFixed(4)})`;
+  }
+
+  function stepPhaseFrame(nowMs) {
+    phaseRafId = null;
+    if (!phaseClock.valid || !ws || ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    paintPhase(predictPhase(nowMs));
+    phaseRafId = window.requestAnimationFrame(stepPhaseFrame);
+  }
+
+  function startPhaseLoop() {
+    if (phaseRafId === null && phaseClock.valid && ws && ws.readyState === WebSocket.OPEN) {
+      phaseRafId = window.requestAnimationFrame(stepPhaseFrame);
+    }
+  }
+
+  function stopPhaseLoop(invalidate) {
+    if (phaseRafId !== null) {
+      window.cancelAnimationFrame(phaseRafId);
+      phaseRafId = null;
+    }
+    if (invalidate) {
+      phaseClock.valid = false;
+      els.brandDot.classList.remove("downbeat");
+    }
+  }
+
+  // ------------------------------------------------------------- render
+
+  function setBadge(el, text, kind) {
+    el.textContent = text;
+    el.className = `badge badge-${kind}`;
+  }
+
+  function renderState(state) {
+    if (!state || !state.telemetry) {
+      return;
+    }
+    latestState = state;
+    const t = state.telemetry;
+    const isLinkToMidi = t.direction === "link_to_midi";
+
+    els.peersPill.textContent = `${t.link_peers} LINK`;
+    els.peersPill.className = t.link_peers > 0 ? "pill pill-live" : "pill pill-neutral";
+    els.dirLabel.textContent = isLinkToMidi ? "LINK → MIDI" : "MIDI → LINK";
+    setBadge(els.transportBadge, t.is_playing ? "PLAYING" : "STOPPED", t.is_playing ? "playing" : "stopped");
+
+    if (isLinkToMidi) {
+      setBadge(els.lockBadge, "LINK CLOCK", "master");
+    } else if (t.lock_state === "locked") {
+      setBadge(els.lockBadge, "LOCKED", "locked");
+    } else if (t.lock_state === "acquiring") {
+      setBadge(els.lockBadge, "ACQUIRING", "acquiring");
+    } else {
+      setBadge(els.lockBadge, "UNLOCKED", "unlocked");
+    }
+
+    els.bpmValue.textContent = t.bpm_link.toFixed(1);
+    els.bpmNudgeRow.classList.toggle("hidden", !isLinkToMidi);
+    els.midiDiagRow.classList.toggle("hidden", isLinkToMidi);
+    if (!isLinkToMidi) {
+      els.diagLong.textContent =
+        typeof t.bpm_midi_long === "number" ? t.bpm_midi_long.toFixed(2) : "--.--";
+      els.diagFast.textContent =
+        typeof t.bpm_midi_fast === "number" ? t.bpm_midi_fast.toFixed(2) : "--.--";
+      els.diagPhase.textContent = `${t.phase_error_ms > 0 ? "+" : ""}${t.phase_error_ms.toFixed(1)} ms`;
+    }
+
+    syncPhaseClock(t, performance.now());
+    paintPhase(phaseClock.anchorPhase);
+    startPhaseLoop();
+    if (!t.is_playing) {
+      els.brandDot.classList.remove("downbeat");
+    }
+
+    els.playStopBtn.classList.toggle("hidden", !isLinkToMidi);
+    els.playStopBtn.textContent = t.is_playing ? "Stop" : "Play";
+    els.playStopBtn.classList.toggle("playing", Boolean(t.is_playing));
+    els.playStopBtn.setAttribute("aria-pressed", String(Boolean(t.is_playing)));
+
+    for (const btn of els.dirButtons) {
+      btn.classList.toggle("active", btn.dataset.dir === t.direction);
+    }
+    const qRounded = Math.round(t.quantum * 10) / 10;
+    for (const btn of els.quantumButtons) {
+      btn.classList.toggle("active", Number(btn.dataset.quantum) === qRounded);
+    }
+    setSwitch(els.startStopToggle, t.start_stop_sync);
+    els.clockThruBlock.classList.toggle("hidden", isLinkToMidi);
+    setSwitch(els.clockThruToggle, t.clock_thru);
+    els.roundBpmBlock.classList.toggle("hidden", isLinkToMidi);
+    setSwitch(els.roundBpmToggle, t.round_bpm);
+    midiOffsetCtl.sync(t.midi_offset_ms || 0);
+
+    els.midiEmptyHint.classList.toggle("hidden", (state.available_midi_ports || []).length > 0);
+    renderInputPortSelect(state);
+    renderOutputPortList(state);
+    renderAudioSync(state.audio_sync);
+  }
+
+  function renderAudioSync(cv) {
+    if (!cv) {
+      return;
+    }
+    const enabled = Boolean(cv.enabled);
+    setSwitch(els.cvEnableToggle, enabled);
+    if (!enabled) {
+      els.cvStatusSub.textContent = "Disabled";
+    } else if (cv.active) {
+      els.cvStatusSub.textContent = `Active · ${cv.attached_card || cv.card_match}`;
+    } else {
+      els.cvStatusSub.textContent = cv.error || `Waiting for ${cv.card_match}`;
+    }
+    for (const btn of els.cvPpqnButtons) {
+      btn.classList.toggle("active", Number(btn.dataset.cvPpqn) === Number(cv.ppqn));
+    }
+    for (const btn of els.cvBipolarButtons) {
+      btn.classList.toggle("active", (btn.dataset.cvBipolar === "true") === Boolean(cv.bipolar));
+    }
+    setSwitch(els.cvResetStopToggle, cv.reset_on_stop);
+    cvOffsetCtl.sync(cv.offset_ms || 0);
+  }
+
+  function bindOffsetControl({ slider, readout, reset, minus, plus, send }) {
+    let isDragging = false;
+    let settleTimer = null;
+    let lastSentAt = 0;
+
+    function apply(rawValue, forceSend) {
+      const snapped = snapHalfMs(Number(rawValue));
+      slider.value = String(snapped);
+      readout.textContent = formatSignedMs(snapped);
+      const now = Date.now();
+      if (forceSend || now - lastSentAt >= OFFSET_THROTTLE_MS) {
+        lastSentAt = now;
+        send(snapped);
+      }
+    }
+    function beginDrag() {
+      isDragging = true;
+      if (settleTimer !== null) {
+        clearTimeout(settleTimer);
+        settleTimer = null;
+      }
+    }
+    function endDrag() {
+      if (settleTimer !== null) {
+        clearTimeout(settleTimer);
+      }
+      settleTimer = setTimeout(() => {
+        isDragging = false;
+        settleTimer = null;
+      }, DRAG_SETTLE_MS);
+    }
+
+    slider.addEventListener("pointerdown", beginDrag);
+    slider.addEventListener("pointerup", endDrag);
+    slider.addEventListener("pointercancel", endDrag);
+    slider.addEventListener("input", (event) => apply(event.target.value, false));
+    slider.addEventListener("change", (event) => {
+      apply(event.target.value, true);
+      endDrag();
+    });
+    reset.addEventListener("click", () => {
+      isDragging = false;
+      apply(0, true);
+    });
+    for (const [btn, delta] of [
+      [minus, -0.5],
+      [plus, 0.5],
+    ]) {
+      btn.addEventListener("click", () => {
+        beginDrag();
+        apply(Number(slider.value) + delta, true);
+        endDrag();
+      });
+    }
+    return {
+      sync(value) {
+        if (!isDragging) {
+          const snapped = snapHalfMs(value);
+          slider.value = String(snapped);
+          readout.textContent = formatSignedMs(snapped);
+        }
+      },
+    };
+  }
+
+  const midiOffsetCtl = bindOffsetControl({
+    slider: els.offsetSlider,
+    readout: els.offsetReadout,
+    reset: els.offsetReset,
+    minus: els.offsetMinus,
+    plus: els.offsetPlus,
+    send: (val) => sendCommand({ set_offset_ms: val }),
+  });
+
+  const cvOffsetCtl = bindOffsetControl({
+    slider: els.cvOffsetSlider,
+    readout: els.cvOffsetReadout,
+    reset: els.cvOffsetReset,
+    minus: els.cvOffsetMinus,
+    plus: els.cvOffsetPlus,
+    send: (val) => sendCommand({ set_audio_sync_offset_ms: val }),
+  });
+
+  // ------------------------------------------------- system (local only)
+
+  async function refreshSystemControls() {
+    let info = null;
+    try {
+      const resp = await fetch("/api/system", { cache: "no-store" });
+      if (resp.ok) {
+        info = await resp.json();
+      }
+    } catch (_err) {
+      // Keep the previous state on transient errors.
+      return;
+    }
+    const backlight = info && info.local ? info.backlight : null;
+    const power = Boolean(info && info.local && info.power);
+    els.brightnessBlock.classList.toggle("hidden", !backlight);
+    els.powerBlock.classList.toggle("hidden", !power);
+    els.systemUnavailable.classList.toggle("hidden", Boolean(backlight || power));
+    if (backlight && !brightnessDragging && brightnessPending === null) {
+      els.brightnessSlider.min = String(backlight.min);
+      els.brightnessSlider.max = String(backlight.max);
+      els.brightnessSlider.value = String(backlight.brightness);
+      renderBrightnessReadout();
+    }
+  }
+
+  function renderBrightnessReadout() {
+    const max = Number(els.brightnessSlider.max) || 1;
+    const value = Number(els.brightnessSlider.value) || 0;
+    els.brightnessReadout.textContent = `${Math.round((value / max) * 100)}%`;
+  }
+
+  async function postSystem(path, body) {
+    const resp = await fetch(path, {
+      method: "POST",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status}`);
+    }
+    return resp.json();
+  }
+
+  function flushBrightness() {
+    brightnessTimer = null;
+    if (brightnessPending === null) {
+      return;
+    }
+    const value = brightnessPending;
+    brightnessPending = null;
+    postSystem("/api/system/brightness", { value }).catch(() => {
+      void refreshSystemControls();
+    });
+  }
+
+  function queueBrightness(value) {
+    brightnessPending = value;
+    if (!brightnessTimer) {
+      brightnessTimer = setTimeout(flushBrightness, BRIGHTNESS_THROTTLE_MS);
+    }
+  }
+
+  function showPowerStatus(text) {
+    els.powerStatus.textContent = text;
+    els.powerStatus.classList.toggle("hidden", !text);
+  }
+
+  function disarmPower() {
+    if (powerArmTimer) {
+      clearTimeout(powerArmTimer);
+      powerArmTimer = null;
+    }
+    powerArmed = null;
+    for (const btn of els.powerButtons) {
+      btn.classList.remove("armed");
+      btn.textContent = btn.dataset.powerAction === "reboot" ? "Reboot" : "Shut Down";
+    }
+  }
+
+  async function triggerPower(action) {
+    disarmPower();
+    for (const btn of els.powerButtons) {
+      btn.disabled = true;
+    }
+    try {
+      await postSystem("/api/system/power", { action });
+      els.powerOverlayText.textContent =
+        action === "reboot" ? "Rebooting tac•tus…" : "Shutting down tac•tus…";
+      els.powerOverlay.classList.remove("hidden");
+    } catch (_err) {
+      showPowerStatus(
+        action === "reboot" ? "Reboot failed. Check tactusd logs." : "Shut down failed. Check tactusd logs."
+      );
+    } finally {
+      for (const btn of els.powerButtons) {
+        btn.disabled = false;
+      }
+    }
+  }
+
+  // ------------------------------------------------------------- events
+
+  for (const tab of els.tabs) {
+    tab.addEventListener("click", () => showTab(tab.dataset.tab));
+  }
+
+  for (const btn of els.bpmStepButtons) {
+    btn.addEventListener("click", () => {
+      if (latestState && latestState.telemetry.direction === "link_to_midi") {
+        const next = clampBpm(latestState.telemetry.bpm_link + Number(btn.dataset.bpmDelta));
+        sendCommand({ set_link_tempo_manual: next });
+      }
+    });
+  }
+
+  els.playStopBtn.addEventListener("click", () => {
+    if (latestState && latestState.telemetry.direction === "link_to_midi") {
+      sendCommand({ set_link_playing: !latestState.telemetry.is_playing });
+    }
+  });
+
+  els.resyncBtn.addEventListener("click", () => {
+    if (!sendCommand("resync_downbeat")) {
+      return;
+    }
+    els.resyncBtn.classList.add("confirmed");
+    els.resyncBtn.textContent = "Resync Sent";
+    if (resyncTimer !== null) {
+      clearTimeout(resyncTimer);
+    }
+    resyncTimer = setTimeout(() => {
+      els.resyncBtn.classList.remove("confirmed");
+      els.resyncBtn.textContent = "Resync Downbeat";
+      resyncTimer = null;
+    }, 650);
+  });
+
+  for (const btn of els.dirButtons) {
+    btn.addEventListener("click", () => sendCommand({ set_direction: btn.dataset.dir }));
+  }
+  for (const btn of els.quantumButtons) {
+    btn.addEventListener("click", () => sendCommand({ set_quantum: Number(btn.dataset.quantum) }));
+  }
+  bindSwitch(els.startStopToggle, "set_start_stop_sync");
+  bindSwitch(els.clockThruToggle, "set_clock_thru");
+  bindSwitch(els.roundBpmToggle, "set_round_bpm");
+
+  els.midiInSelect.addEventListener("change", () => {
+    const outputs = latestState ? latestState.midi_output_matches || [] : [];
+    sendMidiPorts(els.midiInSelect.value, outputs);
+  });
+
+  bindSwitch(els.cvEnableToggle, "set_audio_sync_enabled");
+  bindSwitch(els.cvResetStopToggle, "set_audio_sync_reset_on_stop");
+  for (const btn of els.cvPpqnButtons) {
+    btn.addEventListener("click", () => sendCommand({ set_audio_sync_ppqn: Number(btn.dataset.cvPpqn) }));
+  }
+  for (const btn of els.cvBipolarButtons) {
+    btn.addEventListener("click", () =>
+      sendCommand({ set_audio_sync_bipolar: btn.dataset.cvBipolar === "true" })
+    );
+  }
+
+  els.brightnessSlider.addEventListener("pointerdown", () => {
+    brightnessDragging = true;
+  });
+  els.brightnessSlider.addEventListener("input", () => {
+    renderBrightnessReadout();
+    queueBrightness(Number(els.brightnessSlider.value));
+  });
+  els.brightnessSlider.addEventListener("change", () => {
+    brightnessDragging = false;
+    queueBrightness(Number(els.brightnessSlider.value));
+  });
+
+  // Two-tap confirmation: the first tap arms the button for POWER_CONFIRM_MS.
+  for (const btn of els.powerButtons) {
+    btn.addEventListener("click", () => {
+      const action = btn.dataset.powerAction;
+      showPowerStatus("");
+      if (powerArmed === action) {
+        void triggerPower(action);
+        return;
+      }
+      disarmPower();
+      powerArmed = action;
+      btn.classList.add("armed");
+      btn.textContent = action === "reboot" ? "Tap to Reboot" : "Tap to Shut Down";
+      powerArmTimer = setTimeout(disarmPower, POWER_CONFIRM_MS);
+    });
+  }
+
+  setInterval(() => {
+    if (
+      ws &&
+      ws.readyState === WebSocket.OPEN &&
+      lastMessageAt > 0 &&
+      Date.now() - lastMessageAt > STALE_TIMEOUT_MS
+    ) {
+      closeSocketCleanly();
+      scheduleReconnect(true);
+    }
+  }, WATCHDOG_INTERVAL_MS);
+
+  let initialTab = "play";
+  try {
+    initialTab = window.sessionStorage.getItem(TAB_STORAGE_KEY) || "play";
+  } catch (_err) {
+    // Ignore storage restrictions.
+  }
+  rebuildBeatStrip(4);
+  showTab(initialTab);
+  connectWebSocket();
+})();

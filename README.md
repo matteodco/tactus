@@ -144,6 +144,13 @@ On WiFi-only boards (such as Pi Zero W / Zero 2 W / 3A+), the script stages ever
 - **Controls:** Choose **Clock PPQN** (`1`, `2`, `4`, or `24`), **Pulse Polarity** (`Unipolar 0/+1.8 V` or `Bipolar ±1.8 V`), **`Reset on Stop`**, and **`CV Latency Offset`** (`-50.0` to `+50.0 ms`). On `Start`, a `2 ms` Reset pulse fires `3 ms` before `Clock #0` so modular sequencers finish resetting cleanly before the first beat.
 - **Voltage Note:** The UNO Q `PM4125` headphone stage outputs **~+1.8 V peak (~3.6 Vpp)**—enough cable-only for low-threshold modules (e.g., Instruo Tàgh, Korg Volca, Pocket Operators); higher-threshold inputs (e.g., Moog Labyrinth ≥2.5 V) require a rack gain/attenuverter utility. See [docs/cv-audio-sync-feasibility.md](docs/cv-audio-sync-feasibility.md) for bench measurements.
 
+### Local Display UI (`/display`, Board Touchscreen Only)
+
+- **What it is:** A landscape touchscreen interface (designed for `800×480` panels such as the Raspberry Pi 5" DSI display) served at **`http://localhost/display`** to a browser running on the tac•tus board itself, for example a kiosk browser. Phones, tablets, and computers are redirected to the regular mobile Web UI.
+- **Tabs:** **`Play`** (large BPM, nudge or MIDI diagnostics, beat strip, `Play`/`Stop`, `Resync Downbeat`), **`Sync`** (direction, quantum, MIDI latency offset, Start/Stop Sync, Clock Thru, Round BPM), **`MIDI`** (input and output ports), **`CV`** (CV / Audio Sync), and **`System`**.
+- **`System` → `Brightness`:** Shown when the board has a backlight-controllable display (`/sys/class/backlight`). The slider stops at `10%` so the screen can never be dimmed to black; `systemd-backlight` restores the last level on boot.
+- **`System` → `Reboot` / `Shut Down`:** Tap once to arm (the button changes to **`Tap to Reboot`** / **`Tap to Shut Down`** for `4 s`), then tap again to confirm. Requires polkit on the board (installed by default on Raspberry Pi OS); provisioning adds a rule allowing only these two actions for the `tactus` daemon account.
+
 ### Typical Setups
 
 1. **Hardware Synths Following Ableton Live / iPad (`Link → MIDI`):**

@@ -318,6 +318,10 @@ ensure_tactus_user() {
     fi
   fi
   usermod -aG audio tactus
+  # Local-display brightness control writes /sys/class/backlight/*/brightness (group 'video').
+  if getent group video >/dev/null 2>&1; then
+    usermod -aG video tactus
+  fi
   if getent group arduino-router >/dev/null 2>&1; then
     usermod -aG arduino-router tactus
   fi
@@ -522,6 +526,14 @@ install_system_files() {
   done
 
   install -m 0644 "${SYSTEM_DIR}/dnsmasq/tactus-ap.conf" /etc/dnsmasq.d/tactus-ap.conf
+
+  # Local-display Shut Down / Reboot: let 'tactus' call logind power actions (polkit picks up
+  # new rules automatically). Skipped on images without polkit.
+  if [[ -d /etc/polkit-1/rules.d ]]; then
+    install -m 0644 "${SYSTEM_DIR}/polkit/50-tactus-power.rules" /etc/polkit-1/rules.d/50-tactus-power.rules
+  else
+    log "polkit not installed; Web UI Shut Down / Reboot will be unavailable."
+  fi
 
   local tmp_avahi board_serial="" tactus_version="" board_id=""
   tmp_avahi="$(mktemp)"
