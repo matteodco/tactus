@@ -20,6 +20,10 @@
   const TEMP_HOT_C = 80;
   const CPU_WARN_PCT = 90;
   const TAB_STORAGE_KEY = "tactus-display-tab";
+  // Phase bar refresh on the Play tab (~25 fps). Beat changes are painted exactly on
+  // the beat; other tabs only wake on beats (header dot). A 60 fps loop kept the
+  // Raspberry Pi 3 renderer and GPU process busy even while stopped.
+  const PHASE_FRAME_MS = 40;
 
   const localUiHash =
     document.querySelector('meta[name="tactus-ui-hash"]')?.getAttribute("content") || "";
@@ -105,7 +109,9 @@
   let latestState = null;
   let lastRenderedBeats = 0;
   let lastActiveBeatIdx = -1;
-  let phaseRafId = null;
+  let phaseTimer = null;
+  let lastPhaseTransform = "";
+  let currentTab = "play";
   const phaseClock = {
     valid: false,
     anchorPhase: 0,
@@ -133,6 +139,7 @@
   function showTab(name) {
     const known = els.tabs.some((tab) => tab.dataset.tab === name);
     const target = known ? name : "play";
+    currentTab = target;
     for (const tab of els.tabs) {
       const active = tab.dataset.tab === target;
       tab.classList.toggle("active", active);
@@ -151,20 +158,23 @@
     } else {
       disarmPower();
     }
+    // Re-time the phase loop for the new tab (fast on Play, beat-only elsewhere).
+    stopPhaseLoop(false);
+    startPhaseLoop();
   }
 
   // ------------------------------------------------------- connection
 
   function setConnectionStatus(status) {
     if (status === "live") {
-      els.connPill.textContent = "LIVE";
-      els.connPill.className = "pill pill-live";
+      setText(els.connPill, "LIVE");
+      setClassName(els.connPill, "pill pill-live");
     } else if (status === "offline") {
-      els.connPill.textContent = "OFFLINE";
-      els.connPill.className = "pill pill-offline";
+      setText(els.connPill, "OFFLINE");
+      setClassName(els.connPill, "pill pill-offline");
     } else {
-      els.connPill.textContent = "RECONNECTING";
-      els.connPill.className = "pill pill-reconnecting";
+      setText(els.connPill, "RECONNECTING");
+      setClassName(els.connPill, "pill pill-reconnecting");
     }
   }
 
@@ -317,8 +327,14 @@
     return Math.max(20, Math.min(300, Math.round(value * 10) / 10));
   }
 
+  function setAttr(el, name, value) {
+    if (el.getAttribute(name) !== value) {
+      el.setAttribute(name, value);
+    }
+  }
+
   function setSwitch(el, on) {
-    el.setAttribute("aria-checked", String(Boolean(on)));
+    setAttr(el, "aria-checked", String(Boolean(on)));
   }
 
   function bindSwitch(el, command) {
@@ -381,8 +397,8 @@
   }
 
   function setPortStatus(el, text, kind) {
-    el.textContent = text;
-    el.className = `port-status port-${kind}`;
+    setText(el, text);
+    setClassName(el, `port-status port-${kind}`);
   }
 
   function renderInputPortSelect(state) {
@@ -411,7 +427,7 @@
     els.midiInSelect.innerHTML = "";
     const noneOpt = document.createElement("option");
     noneOpt.value = "";
-    noneOpt.textContent = "Disabled (None)";
+    setText(noneOpt, "Disabled (None)");
     els.midiInSelect.appendChild(noneOpt);
 
     let chosenValue = "";
@@ -419,7 +435,7 @@
     for (const port of eligible) {
       const opt = document.createElement("option");
       opt.value = persistentMatchValue(port, eligible);
-      opt.textContent = `${formatPortTitle(port)} (${port.id})`;
+      setText(opt, `${formatPortTitle(port)} (${port.id})`);
       if (selectedId && port.id === selectedId) {
         chosenValue = opt.value;
         matched = true;
@@ -429,7 +445,7 @@
     if (!matched && matchRule) {
       const waitOpt = document.createElement("option");
       waitOpt.value = matchRule;
-      waitOpt.textContent = `Waiting for "${matchRule}" (unplugged)`;
+      setText(waitOpt, `Waiting for "${matchRule}" (unplugged)`);
       els.midiInSelect.appendChild(waitOpt);
       chosenValue = matchRule;
     }
@@ -438,26 +454,26 @@
 
   function portRow(tagName, className, titleText, subText) {
     const row = document.createElement(tagName);
-    row.className = className;
+    setClassName(row, className);
     const main = document.createElement("div");
-    main.className = "port-row-main";
+    setClassName(main, "port-row-main");
     const title = document.createElement("span");
-    title.className = "port-row-name";
-    title.textContent = titleText;
+    setClassName(title, "port-row-name");
+    setText(title, titleText);
     const sub = document.createElement("span");
-    sub.className = "port-row-sub";
-    sub.textContent = subText;
+    setClassName(sub, "port-row-sub");
+    setText(sub, subText);
     main.append(title, sub);
     const meta = document.createElement("div");
-    meta.className = "port-row-meta";
+    setClassName(meta, "port-row-meta");
     row.append(main, meta);
     return { row, meta };
   }
 
   function addTag(meta, className, text) {
     const tag = document.createElement("span");
-    tag.className = `port-tag ${className}`;
-    tag.textContent = text;
+    setClassName(tag, `port-tag ${className}`);
+    setText(tag, text);
     meta.appendChild(tag);
   }
 
@@ -516,8 +532,8 @@
 
     if (eligible.length === 0 && unmatchedRules.length === 0) {
       const empty = document.createElement("div");
-      empty.className = "control-sub";
-      empty.textContent = "No writable MIDI outputs connected.";
+      setClassName(empty, "control-sub");
+      setText(empty, "No writable MIDI outputs connected.");
       els.midiOutList.appendChild(empty);
       return;
     }
@@ -551,9 +567,9 @@
         addTag(meta, "tag-idle", "Max 8");
       }
       const check = document.createElement("span");
-      check.className = "port-check";
+      setClassName(check, "port-check");
       check.setAttribute("aria-hidden", "true");
-      check.textContent = "✓";
+      setText(check, "✓");
       meta.appendChild(check);
       row.addEventListener("click", () => toggleOutput(port));
       els.midiOutList.appendChild(row);
@@ -569,8 +585,8 @@
       addTag(meta, "tag-wait", "Waiting");
       const removeBtn = document.createElement("button");
       removeBtn.type = "button";
-      removeBtn.className = "port-remove-btn";
-      removeBtn.textContent = "Remove";
+      setClassName(removeBtn, "port-remove-btn");
+      setText(removeBtn, "Remove");
       removeBtn.addEventListener("click", () => {
         const input = latestState ? latestState.midi_input_match || "" : "";
         const rules = latestState ? latestState.midi_output_matches || [] : matchRules;
@@ -588,8 +604,8 @@
     els.beatStrip.style.gridTemplateColumns = `repeat(${Math.min(beatCount, 8)}, 1fr)`;
     for (let i = 0; i < beatCount; i += 1) {
       const cell = document.createElement("div");
-      cell.className = "beat-cell";
-      cell.textContent = String(i + 1);
+      setClassName(cell, "beat-cell");
+      setText(cell, String(i + 1));
       els.beatStrip.appendChild(cell);
     }
     lastRenderedBeats = beatCount;
@@ -679,28 +695,43 @@
       lastActiveBeatIdx = activeIdx;
     }
     const progress = Math.max(0, Math.min(1, phase / phaseClock.quantum));
-    els.phaseBarFill.style.transform = `scaleX(${progress.toFixed(4)})`;
+    const transform = `scaleX(${progress.toFixed(3)})`;
+    if (transform !== lastPhaseTransform) {
+      els.phaseBarFill.style.transform = transform;
+      lastPhaseTransform = transform;
+    }
   }
 
-  function stepPhaseFrame(nowMs) {
-    phaseRafId = null;
+  function nextPhaseDelayMs(phase) {
+    // Land just after the next integer beat so the beat cell switches on time.
+    const msPerBeat = 60000 / phaseClock.bpm;
+    const toBeatMs = (Math.floor(phase) + 1 - phase) * msPerBeat + 1;
+    const delay = currentTab === "play" && !document.hidden
+      ? Math.min(PHASE_FRAME_MS, toBeatMs)
+      : toBeatMs;
+    return Math.max(1, delay);
+  }
+
+  function stepPhaseFrame() {
+    phaseTimer = null;
     if (!phaseClock.valid || !ws || ws.readyState !== WebSocket.OPEN) {
       return;
     }
-    paintPhase(predictPhase(nowMs));
-    phaseRafId = window.requestAnimationFrame(stepPhaseFrame);
+    const phase = predictPhase(performance.now());
+    paintPhase(phase);
+    phaseTimer = window.setTimeout(stepPhaseFrame, nextPhaseDelayMs(phase));
   }
 
   function startPhaseLoop() {
-    if (phaseRafId === null && phaseClock.valid && ws && ws.readyState === WebSocket.OPEN) {
-      phaseRafId = window.requestAnimationFrame(stepPhaseFrame);
+    if (phaseTimer === null && phaseClock.valid && ws && ws.readyState === WebSocket.OPEN) {
+      phaseTimer = window.setTimeout(stepPhaseFrame, 0);
     }
   }
 
   function stopPhaseLoop(invalidate) {
-    if (phaseRafId !== null) {
-      window.cancelAnimationFrame(phaseRafId);
-      phaseRafId = null;
+    if (phaseTimer !== null) {
+      window.clearTimeout(phaseTimer);
+      phaseTimer = null;
     }
     if (invalidate) {
       phaseClock.valid = false;
@@ -710,9 +741,24 @@
 
   // ------------------------------------------------------------- render
 
+  // Write DOM text/classes only when they change: identical writes still force
+  // style and layout work on every state message (10+ per second).
+  function setText(el, text) {
+    const value = String(text);
+    if (el.textContent !== value) {
+      el.textContent = value;
+    }
+  }
+
+  function setClassName(el, value) {
+    if (el.className !== value) {
+      el.className = value;
+    }
+  }
+
   function setBadge(el, text, kind) {
-    el.textContent = text;
-    el.className = `badge badge-${kind}`;
+    setText(el, text);
+    setClassName(el, `badge badge-${kind}`);
   }
 
   function renderState(state) {
@@ -723,9 +769,9 @@
     const t = state.telemetry;
     const isLinkToMidi = t.direction === "link_to_midi";
 
-    els.peersPill.textContent = `${t.link_peers} LINK`;
-    els.peersPill.className = t.link_peers > 0 ? "pill pill-live" : "pill pill-neutral";
-    els.dirLabel.textContent = isLinkToMidi ? "LINK → MIDI" : "MIDI → LINK";
+    setText(els.peersPill, `${t.link_peers} LINK`);
+    setClassName(els.peersPill, t.link_peers > 0 ? "pill pill-live" : "pill pill-neutral");
+    setText(els.dirLabel, isLinkToMidi ? "LINK → MIDI" : "MIDI → LINK");
     setBadge(els.transportBadge, t.is_playing ? "PLAYING" : "STOPPED", t.is_playing ? "playing" : "stopped");
 
     if (isLinkToMidi) {
@@ -738,28 +784,32 @@
       setBadge(els.lockBadge, "UNLOCKED", "unlocked");
     }
 
-    els.bpmValue.textContent = t.bpm_link.toFixed(1);
+    setText(els.bpmValue, t.bpm_link.toFixed(1));
     els.bpmNudgeRow.classList.toggle("hidden", !isLinkToMidi);
     els.midiDiagRow.classList.toggle("hidden", isLinkToMidi);
     if (!isLinkToMidi) {
-      els.diagLong.textContent =
-        typeof t.bpm_midi_long === "number" ? t.bpm_midi_long.toFixed(2) : "--.--";
-      els.diagFast.textContent =
-        typeof t.bpm_midi_fast === "number" ? t.bpm_midi_fast.toFixed(2) : "--.--";
-      els.diagPhase.textContent = `${t.phase_error_ms > 0 ? "+" : ""}${t.phase_error_ms.toFixed(1)} ms`;
+      setText(els.diagLong,
+        typeof t.bpm_midi_long === "number" ? t.bpm_midi_long.toFixed(2) : "--.--");
+      setText(els.diagFast,
+        typeof t.bpm_midi_fast === "number" ? t.bpm_midi_fast.toFixed(2) : "--.--");
+      setText(els.diagPhase, `${t.phase_error_ms > 0 ? "+" : ""}${t.phase_error_ms.toFixed(1)} ms`);
     }
 
     syncPhaseClock(t, performance.now());
-    paintPhase(phaseClock.anchorPhase);
+    // State messages only re-anchor the phase clock; the phase loop does the painting,
+    // so 10+ messages per second do not each produce a frame.
+    if (phaseTimer === null) {
+      paintPhase(phaseClock.anchorPhase);
+    }
     startPhaseLoop();
     if (!t.is_playing) {
       els.brandDot.classList.remove("downbeat");
     }
 
     els.playStopBtn.classList.toggle("hidden", !isLinkToMidi);
-    els.playStopBtn.textContent = t.is_playing ? "Stop" : "Play";
+    setText(els.playStopBtn, t.is_playing ? "Stop" : "Play");
     els.playStopBtn.classList.toggle("playing", Boolean(t.is_playing));
-    els.playStopBtn.setAttribute("aria-pressed", String(Boolean(t.is_playing)));
+    setAttr(els.playStopBtn, "aria-pressed", String(Boolean(t.is_playing)));
 
     for (const btn of els.dirButtons) {
       btn.classList.toggle("active", btn.dataset.dir === t.direction);
@@ -789,11 +839,11 @@
     const enabled = Boolean(cv.enabled);
     setSwitch(els.cvEnableToggle, enabled);
     if (!enabled) {
-      els.cvStatusSub.textContent = "Disabled";
+      setText(els.cvStatusSub, "Disabled");
     } else if (cv.active) {
-      els.cvStatusSub.textContent = `Active · ${cv.attached_card || cv.card_match}`;
+      setText(els.cvStatusSub, `Active · ${cv.attached_card || cv.card_match}`);
     } else {
-      els.cvStatusSub.textContent = "Not running";
+      setText(els.cvStatusSub, "Not running");
     }
     // Only warn once the worker reports why it is not streaming (avoids a flash at startup).
     const problem = enabled && !cv.active && Boolean(cv.error);
@@ -801,13 +851,13 @@
     if (problem) {
       const detail = cv.error;
       const looked = /^Sound card not found \(looked for (.*)\)$/.exec(detail);
-      els.cvWarningTitle.textContent = looked ? "No sound card found" : "CV output stopped";
-      els.cvWarningDetail.textContent = looked
+      setText(els.cvWarningTitle, looked ? "No sound card found" : "CV output stopped");
+      setText(els.cvWarningDetail, looked
         ? `Looked for ${looked[1]}. Plug in the card, or set card_match in config.toml.`
-        : detail;
+        : detail);
     }
     const levelDb = Number(cv.level_db) || 0;
-    els.cvLevelReadout.textContent = `${levelDb} dB`;
+    setText(els.cvLevelReadout, `${levelDb} dB`);
     for (const btn of els.cvLevelButtons) {
       btn.classList.toggle("active", Number(btn.dataset.cvLevel) === levelDb);
     }
@@ -829,7 +879,7 @@
     function apply(rawValue, forceSend) {
       const snapped = snapHalfMs(Number(rawValue));
       slider.value = String(snapped);
-      readout.textContent = formatSignedMs(snapped);
+      setText(readout, formatSignedMs(snapped));
       const now = Date.now();
       if (forceSend || now - lastSentAt >= OFFSET_THROTTLE_MS) {
         lastSentAt = now;
@@ -878,9 +928,11 @@
     return {
       sync(value) {
         if (!isDragging) {
-          const snapped = snapHalfMs(value);
-          slider.value = String(snapped);
-          readout.textContent = formatSignedMs(snapped);
+          const snapped = String(snapHalfMs(value));
+          if (slider.value !== snapped) {
+            slider.value = snapped;
+          }
+          setText(readout, formatSignedMs(Number(snapped)));
         }
       },
     };
@@ -937,7 +989,7 @@
   function renderBrightnessReadout() {
     const max = Number(els.brightnessSlider.max) || 1;
     const value = Number(els.brightnessSlider.value) || 0;
-    els.brightnessReadout.textContent = `${Math.round((value / max) * 100)}%`;
+    setText(els.brightnessReadout, `${Math.round((value / max) * 100)}%`);
   }
 
   async function postSystem(path, body) {
@@ -996,8 +1048,8 @@
     const temp = stats && typeof stats.temp_c === "number" ? stats.temp_c : null;
     const hasStats = Boolean(stats) && (stats.cpu_pct !== undefined || temp !== null);
     els.sysPill.classList.toggle("hidden", !hasStats);
-    els.cpuVal.textContent = cpu === null ? "CPU --%" : `CPU ${Math.round(cpu)}%`;
-    els.tempVal.textContent = temp === null ? "--°C" : `${Math.round(temp)}°C`;
+    setText(els.cpuVal, cpu === null ? "CPU --%" : `CPU ${Math.round(cpu)}%`);
+    setText(els.tempVal, temp === null ? "--°C" : `${Math.round(temp)}°C`);
     let level = "pill-neutral";
     if (temp !== null && temp >= TEMP_HOT_C) {
       level = "pill-offline";
@@ -1019,9 +1071,9 @@
     const clients = Number(ap.clients) || 0;
     let level = "pill-offline";
     if (!ap.active) {
-      els.apPill.textContent = "AP OFF";
+      setText(els.apPill, "AP OFF");
     } else {
-      els.apPill.textContent = `AP ${clients}`;
+      setText(els.apPill, `AP ${clients}`);
       level = clients > 0 ? "pill-live" : "pill-neutral";
     }
     const where = ap.ssid ? ` "${ap.ssid}"${ap.channel ? ` ch ${ap.channel}` : ""}` : "";
@@ -1045,7 +1097,7 @@
   }
 
   function renderDim(seconds) {
-    els.dimReadout.textContent = formatDim(seconds);
+    setText(els.dimReadout, formatDim(seconds));
     for (const btn of els.dimButtons) {
       btn.classList.toggle("active", Number(btn.dataset.dimAfter) === seconds);
     }
@@ -1108,7 +1160,7 @@
   }
 
   function showPowerStatus(text) {
-    els.powerStatus.textContent = text;
+    setText(els.powerStatus, text);
     els.powerStatus.classList.toggle("hidden", !text);
   }
 
@@ -1120,7 +1172,7 @@
     powerArmed = null;
     for (const btn of els.powerButtons) {
       btn.classList.remove("armed");
-      btn.textContent = btn.dataset.powerAction === "reboot" ? "Reboot" : "Shut Down";
+      setText(btn, btn.dataset.powerAction === "reboot" ? "Reboot" : "Shut Down");
     }
   }
 
@@ -1131,8 +1183,8 @@
     }
     try {
       await postSystem("/api/system/power", { action });
-      els.powerOverlayText.textContent =
-        action === "reboot" ? "Rebooting tac•tus…" : "Shutting down tac•tus…";
+      setText(els.powerOverlayText,
+        action === "reboot" ? "Rebooting tac•tus…" : "Shutting down tac•tus…");
       els.powerOverlay.classList.remove("hidden");
     } catch (_err) {
       showPowerStatus(
@@ -1171,13 +1223,13 @@
       return;
     }
     els.resyncBtn.classList.add("confirmed");
-    els.resyncBtn.textContent = "Resync Sent";
+    setText(els.resyncBtn, "Resync Sent");
     if (resyncTimer !== null) {
       clearTimeout(resyncTimer);
     }
     resyncTimer = setTimeout(() => {
       els.resyncBtn.classList.remove("confirmed");
-      els.resyncBtn.textContent = "Resync Downbeat";
+      setText(els.resyncBtn, "Resync Downbeat");
       resyncTimer = null;
     }, 650);
   });
@@ -1247,7 +1299,7 @@
       disarmPower();
       powerArmed = action;
       btn.classList.add("armed");
-      btn.textContent = action === "reboot" ? "Tap to Reboot" : "Tap to Shut Down";
+      setText(btn, action === "reboot" ? "Tap to Reboot" : "Tap to Shut Down");
       powerArmTimer = setTimeout(disarmPower, POWER_CONFIRM_MS);
     });
   }

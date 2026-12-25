@@ -167,6 +167,13 @@ body.display-body * {
 
 .d-phase {
   height: 6px;
+  /* No rounded clip around the moving fill: clipping a composited layer costs an
+     extra GPU pass per frame on the Raspberry Pi 3. Round the fill instead. */
+  overflow: visible;
+}
+
+.d-phase .phase-fill {
+  border-radius: 3px;
 }
 
 .d-actions {

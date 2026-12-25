@@ -32,7 +32,11 @@ LOG="$LOG_DIR/chrome-$(date +%Y%m%d-%H%M%S).log"
 ls -1t "$LOG_DIR"/chrome-*.log 2>/dev/null | tail -n +5 | xargs -r rm -f
 logger -t tactus-kiosk "starting chromium at uptime $(cut -d' ' -f1 /proc/uptime) s, log $LOG"
 
-/usr/bin/chromium --kiosk --ozone-platform=wayland \
+# --disable-gpu: software compositing repaints only the changed pixels, while GPU
+# compositing redrew the whole 800x480 frame each time. On a Raspberry Pi 3 this
+# cut Chromium's CPU use for /display from ~105% to ~86% (of 400%) and halved the
+# worst-case MIDI clock jitter of tactusd's rt-sync thread.
+/usr/bin/chromium --kiosk --ozone-platform=wayland --disable-gpu \
   --user-data-dir="$RUN_DIR/profile" --disk-cache-size=1048576 \
   --no-first-run --noerrdialogs --disable-session-crashed-bubble \
   --disable-component-update --disable-background-networking --disable-sync \
