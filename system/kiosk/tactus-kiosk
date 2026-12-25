@@ -1,0 +1,63 @@
+#!/bin/sh
+# tac•tus local display kiosk: wait for tactusd, then show /display full screen.
+# Started by tactus-kiosk.service inside the cage Wayland compositor (installed by
+# provision-debian.sh --with-display). Everything it writes stays in RAM under
+# /run/tactus-kiosk (browser profile and logs); the root filesystem may be read-only.
+#
+# Watchdog: Chromium sometimes hangs on its first page load at boot (white screen).
+# If the page has not connected to tactusd within 60 s, exit non-zero so systemd
+# restarts the kiosk (Restart=always).
+
+RUN_DIR=/run/tactus-kiosk
+LOG_DIR="$RUN_DIR/logs"
+URL=http://localhost/display
+
+# Pre-read Chromium into the page cache while waiting for tactusd. A cold start
+# from a slow SD card (worse with a CPU throttled by under-voltage) can take so
+# long that Chromium's helper processes hit their 15 s connection timeout and the
+# first page load is lost (white screen). One sequential read is much faster than
+# Chromium's random page faults.
+(
+  find /usr/lib/chromium -type f ! -path '*/locales/*' -exec cat {} + >/dev/null 2>&1
+  cat /usr/lib/chromium/locales/en-US.pak >/dev/null 2>&1
+) &
+prewarm=$!
+until curl -fsS -m 2 -o /dev/null http://localhost/healthz; do sleep 1; done
+wait "$prewarm"
+
+# Diagnostics: one Chromium log per start (in RAM), keeping the newest 5.
+mkdir -p "$LOG_DIR"
+LOG="$LOG_DIR/chrome-$(date +%Y%m%d-%H%M%S).log"
+# shellcheck disable=SC2012
+ls -1t "$LOG_DIR"/chrome-*.log 2>/dev/null | tail -n +5 | xargs -r rm -f
+logger -t tactus-kiosk "starting chromium at uptime $(cut -d' ' -f1 /proc/uptime) s, log $LOG"
+
+/usr/bin/chromium --kiosk --ozone-platform=wayland \
+  --user-data-dir="$RUN_DIR/profile" --disk-cache-size=1048576 \
+  --no-first-run --noerrdialogs --disable-session-crashed-bubble \
+  --disable-component-update --disable-background-networking --disable-sync \
+  --no-pings --disable-domain-reliability \
+  --disable-features=Translate,MediaRouter,OptimizationHints,OptimizationGuideModelDownloading \
+  --password-store=basic \
+  --enable-logging --log-level=1 --log-file="$LOG" \
+  --renderer-process-limit=1 "$URL" &
+pid=$!
+
+n=0
+until ss -Htn state established '( dport = :80 )' | grep -q '127.0.0.1:80'; do
+  if ! kill -0 "$pid" 2>/dev/null; then
+    wait "$pid"
+    exit $?
+  fi
+  n=$((n + 1))
+  if [ "$n" -ge 30 ]; then
+    logger -t tactus-kiosk "page did not load within 60 s; restarting browser"
+    kill "$pid" 2>/dev/null
+    sleep 3
+    kill -9 "$pid" 2>/dev/null
+    exit 1
+  fi
+  sleep 2
+done
+logger -t tactus-kiosk "display page connected after ~$((n * 2)) s"
+wait "$pid"

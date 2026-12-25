@@ -230,6 +230,10 @@ grep -q 'auto (live --activate-ap' <<<"$sbc_armv6" || fail "provision-sbc.sh dry
 sbc_arm64="$("${SCRIPT_DIR}/provision-sbc.sh" --ssh pi@pi3b.local --target aarch64-unknown-linux-gnu.2.36 --stage-only --dry-run)"
 grep -q 'target/aarch64-unknown-linux-gnu/release/tactusd' <<<"$sbc_arm64" || fail "provision-sbc.sh dry-run did not resolve arm64 binary path"
 grep -q 'stage-only (--stage-only)' <<<"$sbc_arm64" || fail "provision-sbc.sh dry-run missing stage-only mode"
+grep -q 'display    : none' <<<"$sbc_arm64" || fail "provision-sbc.sh dry-run should not plan a display kiosk by default"
+sbc_display="$("${SCRIPT_DIR}/provision-sbc.sh" --ssh pi@pi3b.local --target aarch64-unknown-linux-gnu.2.36 --with-display --dry-run)"
+grep -q 'kiosk (--with-display)' <<<"$sbc_display" || fail "provision-sbc.sh dry-run missing --with-display kiosk plan"
+grep -q -- '--with-display' "${SCRIPT_DIR}/provision-debian.sh" || fail "provision-debian.sh missing --with-display"
 
 sbc_amd64="$("${SCRIPT_DIR}/provision-sbc.sh" --ssh user@minipc.local --target x86_64-unknown-linux-gnu.2.36 --dry-run)"
 grep -q 'target/x86_64-unknown-linux-gnu/release/tactusd' <<<"$sbc_amd64" || fail "provision-sbc.sh dry-run did not resolve amd64 binary path"

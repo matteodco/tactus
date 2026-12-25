@@ -82,7 +82,7 @@ Beyond the Arduino UNO Q turnkey bundle, tac•tus runs on **Raspberry Pi** boar
 ./system/scripts/provision-sbc.sh --ssh pi@<board-hostname>.local --hostname tactus-pi-3b --nopasswd-sudo
 ```
 
-On WiFi-only boards (such as Pi Zero W / Zero 2 W / 3A+), the script stages everything, installs `tactusd`, and prompts for a clean reboot to switch `wlan0` into `Tactus` AP mode. Pass `--stage-only` to keep the board on your existing WiFi/LAN instead. Once joined to the `Tactus` WiFi, open `http://<hostname>.local` (or `http://10.42.0.1` immediately). See [DEVELOPMENT.md](DEVELOPMENT.md) for details.
+On WiFi-only boards (such as Pi Zero W / Zero 2 W / 3A+), the script stages everything, installs `tactusd`, and prompts for a clean reboot to switch `wlan0` into `Tactus` AP mode. Pass `--stage-only` to keep the board on your existing WiFi/LAN instead. Add `--with-display` on a board with an attached touchscreen (for example the Raspberry Pi 5" DSI display) to also show the [local display UI](#local-display-ui-display-board-touchscreen-only) on it at boot. Once joined to the `Tactus` WiFi, open `http://<hostname>.local` (or `http://10.42.0.1` immediately). See [DEVELOPMENT.md](DEVELOPMENT.md) for details.
 
 ---
 
@@ -147,6 +147,7 @@ On WiFi-only boards (such as Pi Zero W / Zero 2 W / 3A+), the script stages ever
 ### Local Display UI (`/display`, Board Touchscreen Only)
 
 - **What it is:** A landscape touchscreen interface (designed for `800×480` panels such as the Raspberry Pi 5" DSI display) served at **`http://localhost/display`** to a browser running on the tac•tus board itself, for example a kiosk browser. Phones, tablets, and computers are redirected to the regular mobile Web UI.
+- **Setup:** Provision with **`--with-display`** (`provision-sbc.sh` or `provision-debian.sh`). This installs `cage` and `chromium`, creates an unprivileged `kiosk` user, and enables `tactus-kiosk.service`, which opens the display UI full screen at boot with the mouse pointer hidden. On a Raspberry Pi 3 the first page load can take a few minutes after power-on, longer with a slow SD card or an under-powered supply.
 - **Tabs:** **`Play`** (large BPM, nudge or MIDI diagnostics, beat strip, `Play`/`Stop`, `Resync Downbeat`), **`Sync`** (direction, quantum, MIDI latency offset, Start/Stop Sync, Clock Thru, Round BPM), **`MIDI`** (input and output ports), **`CV`** (CV / Audio Sync), and **`System`**.
 - **Top bar health:** **`AP n`** shows how many devices are connected to the `Tactus` WiFi access point (green with clients, grey with none, red **`AP OFF`** when the access point is down). Next to it, CPU load and SoC temperature, turning amber at `90%` CPU or `70 °C` and red at `80 °C`. A red **`LOW POWER`** badge appears while a Raspberry Pi reports under-voltage — use a stronger power supply or a shorter, thicker cable.
 - **`System` → `Brightness`:** Shown when the board has a backlight-controllable display (`/sys/class/backlight`). The slider stops at `10%` so the screen can never be dimmed to black; `systemd-backlight` restores the last level on boot.

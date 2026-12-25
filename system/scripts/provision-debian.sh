@@ -19,6 +19,7 @@ BINARY_PATH=""
 ARDUINO_PASSWORD_FILE=""
 SUDO_TARGET_USER=""
 BOARD_ID=""
+WITH_DISPLAY=0
 
 usage() {
   cat <<'EOF'
@@ -46,6 +47,8 @@ Options:
   --binary PATH       Install tactusd binary to /usr/local/bin/tactusd and enable/start tactusd.service
   --arduino-password-file PATH
                       Read new password for user 'arduino' from PATH, apply via chpasswd, and delete PATH
+  --with-display      Also set up the local touchscreen kiosk (cage + Chromium showing
+                      http://localhost/display) for boards with an attached display
   --verify            Run post-provision verification checks
   --force-ap          Bypass SSH-over-wlan0 lockout protection during --activate-ap
   -h, --help          Show this help message
@@ -163,6 +166,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --verify)
       RUN_VERIFY=1
+      shift
+      ;;
+    --with-display)
+      WITH_DISPLAY=1
       shift
       ;;
     --force-ap)
@@ -777,6 +784,76 @@ trim_services() {
   fi
 }
 
+# Invisible 1x1 Xcursor image: cage has no option to hide its pointer on touch panels.
+BLANK_XCURSOR='\x58\x63\x75\x72\x10\x00\x00\x00\x00\x00\x01\x00\x01\x00\x00\x00\x02\x00\xfd\xff\x18\x00\x00\x00\x1c\x00\x00\x00\x24\x00\x00\x00\x02\x00\xfd\xff\x18\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'
+
+install_display_kiosk() {
+  log "Setting up the local display kiosk (cage + Chromium on tty1)..."
+  if ! compgen -G "/dev/dri/card*" >/dev/null; then
+    log "WARNING: no /dev/dri/card* found; the kiosk needs a KMS display (e.g. dtoverlay=vc4-kms-v3d)."
+  fi
+
+  local pkgs=(cage chromium curl iproute2) missing=() pkg
+  for pkg in "${pkgs[@]}"; do
+    dpkg -s "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+  done
+  if [[ ${#missing[@]} -gt 0 ]]; then
+    log "Installing display packages via apt: ${missing[*]}"
+    apt-get update
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"
+  fi
+
+  if ! id -u kiosk >/dev/null 2>&1; then
+    log "Creating system user 'kiosk'..."
+    useradd --system --home-dir /var/lib/kiosk --create-home --shell /usr/sbin/nologin kiosk
+  fi
+  local group
+  for group in video input render; do
+    if getent group "$group" >/dev/null 2>&1; then
+      usermod -aG "$group" kiosk
+    fi
+  done
+
+  local changed=0
+  if ! cmp -s "${SYSTEM_DIR}/kiosk/tactus-kiosk" /usr/local/bin/tactus-kiosk ||
+     ! cmp -s "${SYSTEM_DIR}/systemd/tactus-kiosk.service" /etc/systemd/system/tactus-kiosk.service; then
+    changed=1
+  fi
+  install -m 0755 "${SYSTEM_DIR}/kiosk/tactus-kiosk" /usr/local/bin/tactus-kiosk
+  install -m 0644 "${SYSTEM_DIR}/systemd/tactus-kiosk.service" /etc/systemd/system/tactus-kiosk.service
+
+  local theme=/usr/share/icons/tactus-blank tmp_cursor name
+  install -d -m 0755 "${theme}/cursors"
+  tmp_cursor="$(mktemp)"
+  printf '%b' "$BLANK_XCURSOR" >"$tmp_cursor"
+  install -m 0644 "$tmp_cursor" "${theme}/cursors/left_ptr"
+  rm -f "$tmp_cursor"
+  for name in default arrow top_left_arrow pointer hand1 hand2 text xterm watch wait progress left_ptr_watch crosshair; do
+    ln -sfn left_ptr "${theme}/cursors/${name}"
+  done
+  printf '[Icon Theme]\nName=tactus-blank\nComment=Invisible pointer for the tactus touchscreen kiosk\n' >"${theme}/index.theme"
+  chmod 0644 "${theme}/index.theme"
+  # cage loads the theme named "default" (it ignores XCURSOR_THEME, which only Chromium
+  # honours), so make the kiosk user's "default" theme resolve to the blank one.
+  local kiosk_home
+  kiosk_home="$(getent passwd kiosk | cut -d: -f6)"
+  install -d -o kiosk -g kiosk -m 0755 "${kiosk_home}/.icons" "${kiosk_home}/.icons/default"
+  printf '[Icon Theme]\nName=default\nInherits=tactus-blank\n' >"${kiosk_home}/.icons/default/index.theme"
+  chmod 0644 "${kiosk_home}/.icons/default/index.theme"
+  ln -sfn "${theme}/cursors" "${kiosk_home}/.icons/default/cursors"
+
+  systemctl daemon-reload
+  if systemctl is-active --quiet tactus-kiosk.service; then
+    systemctl enable tactus-kiosk.service
+    if [[ "$changed" -eq 1 ]]; then
+      log "Restarting tactus-kiosk.service after update..."
+      systemctl restart tactus-kiosk.service
+    fi
+  else
+    systemctl enable --now tactus-kiosk.service
+  fi
+}
+
 configure_hostname() {
   local new_host="$1"
   log "Setting hostname to '${new_host}'..."
@@ -997,6 +1074,15 @@ verify_board() {
     failures=$((failures + 1))
   fi
 
+  if [[ "$WITH_DISPLAY" -eq 1 ]]; then
+    if systemctl is-enabled --quiet tactus-kiosk.service 2>/dev/null; then
+      echo "  [PASS] tactus-kiosk.service is enabled"
+    else
+      echo "  [FAIL] tactus-kiosk.service is not enabled" >&2
+      failures=$((failures + 1))
+    fi
+  fi
+
   if id -u arduino >/dev/null 2>&1; then
     local shadow_hash shadow_lstchg
     shadow_hash="$(awk -F: '$1=="arduino"{print $2}' /etc/shadow)"
@@ -1097,6 +1183,10 @@ fi
 
 if [[ -n "$BINARY_PATH" ]]; then
   install_binary
+fi
+
+if [[ "$WITH_DISPLAY" -eq 1 ]]; then
+  install_display_kiosk
 fi
 
 if [[ "$MODE" == "activate" ]]; then

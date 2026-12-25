@@ -1,0 +1,40 @@
+[Unit]
+Description=Tactus display UI kiosk on the local touchscreen
+# Optional: installed only by provision-debian.sh --with-display.
+After=systemd-user-sessions.service tactusd.service
+Wants=dbus.socket systemd-logind.service
+After=dbus.socket systemd-logind.service
+Conflicts=getty@tty1.service
+After=getty@tty1.service
+ConditionPathExists=/dev/tty0
+
+[Service]
+Type=simple
+User=kiosk
+PAMName=login
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-fail
+StandardOutput=journal
+StandardError=journal
+# Browser profile and logs live in RAM: no SD card writes. Kept across restarts so
+# the log of a failed start is still there to read.
+RuntimeDirectory=tactus-kiosk
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+# Touch-only panel: invisible pointer. Chromium reads XCURSOR_THEME; cage uses the kiosk
+# user's "default" theme, which provisioning points at the same blank theme.
+Environment=XCURSOR_THEME=tactus-blank
+Environment=XCURSOR_SIZE=24
+# Leave core 3 to tactusd's rt-sync thread; sacrifice the browser first if RAM runs out.
+CPUAffinity=0-2
+Nice=5
+OOMScoreAdjust=800
+ExecStart=/usr/bin/cage -- /usr/local/bin/tactus-kiosk
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

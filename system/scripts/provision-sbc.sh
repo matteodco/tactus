@@ -18,6 +18,7 @@ AP_PSK="${TACTUS_AP_PSK:-}"
 WIFI_COUNTRY="${TACTUS_WIFI_COUNTRY:-}"
 NOPASSWD_SUDO=0
 NO_TRIM=0
+WITH_DISPLAY=0
 STAGE_ONLY=0
 ROLLBACK_AP=0
 FORCE_AP=0
@@ -48,6 +49,7 @@ Options:
   --psk PASSPHRASE        WPA2 passphrase for 'Tactus' WiFi AP (8..63 chars)
   --country CC            2-letter uppercase ISO WiFi country code (e.g. IT, US, DE)
   --nopasswd-sudo         Configure passwordless sudo for the SSH user
+  --with-display          Also set up the local touchscreen kiosk (cage + Chromium on /display)
   --no-trim               Keep GUI/PipeWire/extra services untouched
   --stage-only            Stage configs & tactusd without switching wlan0 to AP mode
   --rollback-ap           Restore wlan0 to NetworkManager and stop tactus-ap.service
@@ -114,6 +116,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --nopasswd-sudo)
       NOPASSWD_SUDO=1
+      shift
+      ;;
+    --with-display)
+      WITH_DISPLAY=1
       shift
       ;;
     --no-trim)
@@ -218,6 +224,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   log "  binary     : ${planned_bin}"
   log "  hostname   : ${TARGET_HOSTNAME}"
   log "  ap_mode    : ${planned_ap}"
+  log "  display    : $([[ "$WITH_DISPLAY" -eq 1 ]] && echo "kiosk (--with-display)" || echo "none")"
   exit 0
 fi
 
@@ -363,6 +370,7 @@ if [[ "$ROLLBACK_AP" -eq 1 ]]; then
 else
   prov_args+=(--factory --hostname "$TARGET_HOSTNAME" --binary "${REMOTE_STAGE}/tactusd")
   [[ "$NO_TRIM" -eq 1 ]] && prov_args+=(--no-trim)
+  [[ "$WITH_DISPLAY" -eq 1 ]] && prov_args+=(--with-display)
   if [[ "$NOPASSWD_SUDO" -eq 1 ]]; then
     prov_args+=(--nopasswd-sudo)
     sudo_user="${SSH_USER:-$REMOTE_USER}"

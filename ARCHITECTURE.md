@@ -37,12 +37,15 @@ tactus/
     ├── openocd/
     │   ├── unoq-gpiod.cfg            # linuxgpiod SWD config for UNO Q STM32U585
     │   └── unoq-flash-sketch.cfg     # Idempotent OpenOCD verify/write at 0x08100000
+    ├── kiosk/
+    │   └── tactus-kiosk              # Optional local display launcher: waits for tactusd, opens /display in Chromium
     ├── scripts/                      # Provisioning (UNO Q & generic Debian SBCs via provision-sbc.sh), deploy, MCU flash, kernel build, and CI check-invariants.sh
     ├── tmpfiles/                     # Boot LED1 trigger & THP configuration
     └── systemd/
         ├── tactus-ap.service         # Sets IP on wlan0, selects 5 GHz/2.4 GHz hostapd, Upholds=tactus-dhcp.service
         ├── tactus-dhcp.service       # Supervises foreground dnsmasq DHCP server (BindsTo=tactus-ap)
         ├── tactus-led-fault@.service # Writes per-service fault sentinel & drives LED1 red blink on unit failure
+        ├── tactus-kiosk.service      # Optional (--with-display): cage + Chromium on tty1 as user 'kiosk', cores 0-2, RAM-only profile
         └── tactusd.service           # Runs tactusd with CAP_SYS_NICE, decoupled from tactus-ap (Wants= only)
 ```
 
@@ -111,3 +114,4 @@ Both WebSocket (JSON) and `arduino-router` (MessagePack-RPC) share the exact sam
 2. `tactus-ap.service` (`BindsTo=sys-subsystem-net-devices-wlan0.device`, `After=NetworkManager.service systemd-rfkill.service`) brings up `wlan0`, assigns `10.42.0.1/24` via `ip addr replace`, sets regdomain (`iw reg set IT`), selects 5 GHz `tactus-ap.conf` or falls back immediately to 2.4 GHz `tactus-ap-2g.conf` if the radio lacks 5 GHz or ch `36` reports `no IR`, supervises `hostapd`, and upholds `tactus-dhcp.service` (`Upholds=tactus-dhcp.service`). `tactus-dhcp.service` (`BindsTo=tactus-ap.service`) supervises foreground `dnsmasq` (DHCP no-GW/no-DNS).
 3. `avahi-daemon` (`use-ipv6=no` in `/etc/avahi/avahi-daemon.conf`) publishes `tactus.local` (or configured hostname) over IPv4 alongside `_tactus._tcp` (`board=` and `serial_number=` from sysfs/device-tree) and `_http._tcp`.
 4. `tactusd.service` starts immediately (`After=network.target arduino-router.service`, `Wants=arduino-router.service tactus-ap.service` — intentionally decoupled from `tactus-ap.service` with no `After=`) with `CapabilityBoundingSet=CAP_SYS_NICE CAP_IPC_LOCK CAP_NET_BIND_SERVICE` and `ReadWritePaths=/var/lib/tactus /run/tactus -/run/arduino-router.sock -/sys/class/leds/unoq:user-{red,green,blue}1`.
+5. Optional (`provision-debian.sh --with-display`): `tactus-kiosk.service` (`After=tactusd.service`, `Conflicts=getty@tty1.service`) runs the `cage` Wayland compositor on `tty1` as the unprivileged `kiosk` user. Its launcher pre-reads Chromium into the page cache while polling `/healthz`, then opens `http://localhost/display`; a 60 s watchdog restarts it if the page never connects. The browser profile and logs stay in `/run/tactus-kiosk` (RAM), and `CPUAffinity=0-2` keeps it off the `rt-sync` core.
