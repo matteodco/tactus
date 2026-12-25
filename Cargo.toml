@@ -21,6 +21,12 @@ toml = "0.8"
 deprecated = "deny"
 
 [profile.release]
-lto = "thin"
+# Fat LTO, not "thin": cargo-zigbuild's linker does not apply the Cortex-A53
+# erratum 843419 workaround (zig ignores --fix-cortex-a53-843419), and a thin-LTO
+# aarch64 build crashed on a Raspberry Pi 3B+ (Cortex-A53) while parsing
+# config.toml; debug, no-LTO and fat-LTO builds of the same code ran fine. Fat LTO
+# only avoids the bad code layout by luck: test release binaries on an A53 board
+# (Pi 3/Zero 2 W) and prefer a GNU-ld (Debian GCC) aarch64 link for releases.
+lto = "fat"
 codegen-units = 1
 strip = "symbols"
