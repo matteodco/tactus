@@ -69,13 +69,41 @@ pub struct TactusConfig {
     pub web: WebConfig,
     /// Optional STM32U585 Zephyr RPC bridge configuration (`[mcu_bridge]`).
     pub mcu_bridge: McuBridgeConfig,
+    /// Local touchscreen display behaviour (`[display]`).
+    pub display: DisplayConfig,
+}
+
+/// Longest idle time before the local display dims (one hour).
+pub const MAX_DISPLAY_DIM_AFTER_S: u32 = 3600;
+
+/// Local touchscreen display parameters (`[display]` section).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DisplayConfig {
+    /// Dim the backlight to its minimum after this many seconds without a touch;
+    /// the next touch restores it (`0` = never dim, the default; max `3600`).
+    pub dim_after_s: u32,
+}
+
+impl DisplayConfig {
+    /// Validate `[display]` parameters.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.dim_after_s > MAX_DISPLAY_DIM_AFTER_S {
+            return Err(ConfigError::new(
+                "display.dim_after_s",
+                "must be within 0..=3600 seconds (0 = never dim)",
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl TactusConfig {
     /// Validate all configuration fields against `SPEC.md` bounds.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.sync.validate()?;
-        self.audio_sync.validate()
+        self.audio_sync.validate()?;
+        self.display.validate()
     }
 }
 

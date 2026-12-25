@@ -13,6 +13,12 @@
   const BACKWARD_GUARD_MS = 25;
   const BRIGHTNESS_THROTTLE_MS = 60;
   const POWER_CONFIRM_MS = 4000;
+  // Swallow the click that follows the touch that woke a dimmed display.
+  const WAKE_SWALLOW_MS = 700;
+  const STATS_INTERVAL_MS = 2000;
+  const TEMP_WARN_C = 70;
+  const TEMP_HOT_C = 80;
+  const CPU_WARN_PCT = 90;
   const TAB_STORAGE_KEY = "tactus-display-tab";
 
   const localUiHash =
@@ -69,6 +75,14 @@
     brightnessBlock: $("brightness-block"),
     brightnessSlider: $("brightness-slider"),
     brightnessReadout: $("brightness-readout"),
+    sysPill: $("sys-pill"),
+    cpuVal: $("cpu-val"),
+    tempVal: $("temp-val"),
+    uvPill: $("uv-pill"),
+    apPill: $("ap-pill"),
+    dimBlock: $("dim-block"),
+    dimReadout: $("dim-readout"),
+    dimButtons: all("[data-dim-after]"),
     systemUnavailable: $("system-unavailable"),
     powerBlock: $("power-block"),
     powerButtons: all("[data-power-action]"),
@@ -103,6 +117,11 @@
   let brightnessDragging = false;
   let powerArmed = null;
   let powerArmTimer = null;
+  let hasBacklight = false;
+  let dimAfterS = 0;
+  let dimmed = false;
+  let idleTimer = null;
+  let swallowUntil = 0;
 
   // ---------------------------------------------------------------- tabs
 
@@ -755,6 +774,7 @@
     renderInputPortSelect(state);
     renderOutputPortList(state);
     renderAudioSync(state.audio_sync);
+    renderDim(Number(state.display_dim_after_s) || 0);
   }
 
   function renderAudioSync(cv) {
@@ -881,6 +901,10 @@
     els.brightnessBlock.classList.toggle("hidden", !backlight);
     els.powerBlock.classList.toggle("hidden", !power);
     els.systemUnavailable.classList.toggle("hidden", Boolean(backlight || power));
+    hasBacklight = Boolean(backlight);
+    els.dimBlock.classList.toggle("hidden", !backlight);
+    dimmed = Boolean(backlight && info.dimmed);
+    resetIdleTimer();
     if (backlight && !brightnessDragging && brightnessPending === null) {
       els.brightnessSlider.min = String(backlight.min);
       els.brightnessSlider.max = String(backlight.max);
@@ -924,6 +948,141 @@
     brightnessPending = value;
     if (!brightnessTimer) {
       brightnessTimer = setTimeout(flushBrightness, BRIGHTNESS_THROTTLE_MS);
+    }
+  }
+
+  // ------------------------------------------------ host health (top bar)
+
+  let statsBusy = false;
+
+  async function refreshStats() {
+    if (statsBusy || document.hidden) {
+      return;
+    }
+    statsBusy = true;
+    try {
+      const resp = await fetch("/api/system/stats", { cache: "no-store" });
+      renderStats(resp.ok ? await resp.json() : null);
+    } catch (_err) {
+      // Keep the last reading on transient errors.
+    } finally {
+      statsBusy = false;
+    }
+  }
+
+  function renderStats(stats) {
+    const cpu = stats && typeof stats.cpu_pct === "number" ? stats.cpu_pct : null;
+    const temp = stats && typeof stats.temp_c === "number" ? stats.temp_c : null;
+    const hasStats = Boolean(stats) && (stats.cpu_pct !== undefined || temp !== null);
+    els.sysPill.classList.toggle("hidden", !hasStats);
+    els.cpuVal.textContent = cpu === null ? "CPU --%" : `CPU ${Math.round(cpu)}%`;
+    els.tempVal.textContent = temp === null ? "--°C" : `${Math.round(temp)}°C`;
+    let level = "pill-neutral";
+    if (temp !== null && temp >= TEMP_HOT_C) {
+      level = "pill-offline";
+    } else if ((temp !== null && temp >= TEMP_WARN_C) || (cpu !== null && cpu >= CPU_WARN_PCT)) {
+      level = "pill-reconnecting";
+    }
+    els.sysPill.classList.remove("pill-neutral", "pill-reconnecting", "pill-offline");
+    els.sysPill.classList.add(level);
+    els.uvPill.classList.toggle("hidden", !(stats && stats.undervoltage === true));
+    renderAp(stats ? stats.ap : null);
+  }
+
+  // AP pill: green with clients, grey when idle, red when the access point is down.
+  function renderAp(ap) {
+    els.apPill.classList.toggle("hidden", !ap);
+    if (!ap) {
+      return;
+    }
+    const clients = Number(ap.clients) || 0;
+    let level = "pill-offline";
+    if (!ap.active) {
+      els.apPill.textContent = "AP OFF";
+    } else {
+      els.apPill.textContent = `AP ${clients}`;
+      level = clients > 0 ? "pill-live" : "pill-neutral";
+    }
+    const where = ap.ssid ? ` "${ap.ssid}"${ap.channel ? ` ch ${ap.channel}` : ""}` : "";
+    els.apPill.title = ap.active
+      ? `WiFi access point${where}: ${clients} device${clients === 1 ? "" : "s"} connected`
+      : "WiFi access point is not running";
+    els.apPill.classList.remove("pill-neutral", "pill-live", "pill-offline");
+    els.apPill.classList.add(level);
+  }
+
+  // ------------------------------------------------------ auto-dimming
+
+  function formatDim(seconds) {
+    if (seconds <= 0) {
+      return "Off";
+    }
+    if (seconds % 60 === 0) {
+      return `${seconds / 60} min`;
+    }
+    return `${seconds} s`;
+  }
+
+  function renderDim(seconds) {
+    els.dimReadout.textContent = formatDim(seconds);
+    for (const btn of els.dimButtons) {
+      btn.classList.toggle("active", Number(btn.dataset.dimAfter) === seconds);
+    }
+    if (seconds !== dimAfterS) {
+      dimAfterS = seconds;
+      resetIdleTimer();
+    }
+  }
+
+  function resetIdleTimer() {
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+    if (hasBacklight && dimAfterS > 0 && !dimmed) {
+      idleTimer = setTimeout(dimDisplay, dimAfterS * 1000);
+    }
+  }
+
+  function dimDisplay() {
+    idleTimer = null;
+    postSystem("/api/system/dim", { dimmed: true })
+      .then((res) => {
+        dimmed = Boolean(res && res.dimmed);
+      })
+      .catch(() => {
+        resetIdleTimer();
+      });
+  }
+
+  function wakeDisplay() {
+    dimmed = false;
+    postSystem("/api/system/dim", { dimmed: false })
+      .catch(() => {})
+      .finally(() => {
+        void refreshSystemControls();
+      });
+  }
+
+  // Any touch restarts the idle timer; the touch that wakes a dimmed display
+  // only wakes it and never presses the control underneath.
+  function onActivity(event) {
+    if (dimmed) {
+      swallowUntil = Date.now() + WAKE_SWALLOW_MS;
+      wakeDisplay();
+    }
+    if (Date.now() < swallowUntil) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    resetIdleTimer();
+  }
+
+  function swallowAfterWake(event) {
+    if (Date.now() < swallowUntil) {
+      event.preventDefault();
+      event.stopPropagation();
     }
   }
 
@@ -1040,6 +1199,18 @@
     queueBrightness(Number(els.brightnessSlider.value));
   });
 
+  for (const btn of els.dimButtons) {
+    btn.addEventListener("click", () =>
+      sendCommand({ set_display_dim_after: Number(btn.dataset.dimAfter) })
+    );
+  }
+  for (const type of ["pointerdown", "touchstart", "keydown"]) {
+    document.addEventListener(type, onActivity, { capture: true, passive: false });
+  }
+  for (const type of ["pointerup", "touchend", "mousedown", "mouseup", "click", "input", "change"]) {
+    document.addEventListener(type, swallowAfterWake, { capture: true, passive: false });
+  }
+
   // Two-tap confirmation: the first tap arms the button for POWER_CONFIRM_MS.
   for (const btn of els.powerButtons) {
     btn.addEventListener("click", () => {
@@ -1075,6 +1246,9 @@
   } catch (_err) {
     // Ignore storage restrictions.
   }
+  setInterval(() => void refreshStats(), STATS_INTERVAL_MS);
+  void refreshStats();
+
   rebuildBeatStrip(4);
   showTab(initialTab);
   connectWebSocket();

@@ -1,4 +1,5 @@
-//! Local-display system controls: sysfs backlight brightness and logind power actions.
+//! Local-display system controls: sysfs backlight brightness, logind power actions, and
+//! host health readings (CPU load, SoC temperature, Raspberry Pi under-voltage alarm).
 //!
 //! These run strictly on the `tokio` control plane (never `rt-sync`). Blocking sysfs and
 //! `systemctl` calls go through `spawn_blocking` in `web.rs`. Power actions rely on the
@@ -19,6 +20,136 @@ pub struct Backlight {
     pub brightness: u32,
     pub max: u32,
     pub min: u32,
+}
+
+/// Default kernel CPU statistics file.
+pub const PROC_STAT: &str = "/proc/stat";
+/// Default SoC temperature sensor (millidegrees Celsius).
+pub const THERMAL_TEMP: &str = "/sys/class/thermal/thermal_zone0/temp";
+/// Default hardware-monitor class directory (Raspberry Pi `rpi_volt` lives here).
+pub const HWMON_CLASS_DIR: &str = "/sys/class/hwmon";
+
+/// Cumulative CPU time counters from the aggregate `cpu` line of `/proc/stat`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CpuTimes {
+    pub busy: u64,
+    pub total: u64,
+}
+
+/// Parse the aggregate `cpu` line of `/proc/stat` (idle = `idle + iowait`; guest time is
+/// already counted in `user`/`nice`, so only the first eight fields are summed).
+pub fn parse_cpu_times(stat: &str) -> Option<CpuTimes> {
+    let line = stat.lines().find(|l| l.starts_with("cpu "))?;
+    let fields: Vec<u64> = line
+        .split_whitespace()
+        .skip(1)
+        .take(8)
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    if fields.len() < 4 {
+        return None;
+    }
+    let total: u64 = fields.iter().sum();
+    let idle = fields[3] + fields.get(4).copied().unwrap_or(0);
+    Some(CpuTimes {
+        busy: total.saturating_sub(idle),
+        total,
+    })
+}
+
+/// Read cumulative CPU times.
+pub fn read_cpu_times(path: &Path) -> io::Result<CpuTimes> {
+    parse_cpu_times(&fs::read_to_string(path)?)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unparsable /proc/stat"))
+}
+
+/// Busy percentage (`0..=100`) between two samples, or `None` if no time has elapsed.
+pub fn cpu_percent(prev: CpuTimes, now: CpuTimes) -> Option<f64> {
+    let total = now.total.checked_sub(prev.total)?;
+    if total == 0 {
+        return None;
+    }
+    let busy = now.busy.saturating_sub(prev.busy).min(total);
+    Some(busy as f64 * 100.0 / total as f64)
+}
+
+/// Read a thermal sensor in degrees Celsius.
+pub fn read_temp_c(path: &Path) -> io::Result<f64> {
+    let milli: i64 = fs::read_to_string(path)?
+        .trim()
+        .parse()
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad temperature"))?;
+    Ok(milli as f64 / 1000.0)
+}
+
+/// Live Raspberry Pi under-voltage alarm (`rpi_volt` hwmon `in0_lcrit_alarm`), or `None`
+/// when the board has no such sensor.
+pub fn read_undervoltage(hwmon_class_dir: &Path) -> Option<bool> {
+    let entries = fs::read_dir(hwmon_class_dir).ok()?;
+    entries.flatten().map(|e| e.path()).find_map(|dev| {
+        let name = fs::read_to_string(dev.join("name")).ok()?;
+        if name.trim() != "rpi_volt" {
+            return None;
+        }
+        Some(read_u32(&dev.join("in0_lcrit_alarm")).ok()? != 0)
+    })
+}
+
+/// WiFi interface running the `tactus-ap` hostapd access point.
+pub const AP_INTERFACE: &str = "wlan0";
+const IW: &str = "/usr/sbin/iw";
+
+/// Live state of the board's WiFi access point.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ApStatus {
+    /// The interface is up in AP mode.
+    pub active: bool,
+    pub ssid: Option<String>,
+    pub channel: Option<u32>,
+    /// Associated client stations.
+    pub clients: usize,
+}
+
+/// Parse `iw dev <if> info`; `active` only when the interface is in AP mode.
+pub fn parse_iw_info(out: &str) -> ApStatus {
+    let mut status = ApStatus::default();
+    for line in out.lines().map(str::trim) {
+        if let Some(ssid) = line.strip_prefix("ssid ") {
+            status.ssid = Some(ssid.to_string());
+        } else if line == "type AP" {
+            status.active = true;
+        } else if let Some(rest) = line.strip_prefix("channel ") {
+            status.channel = rest.split_whitespace().next().and_then(|c| c.parse().ok());
+        }
+    }
+    status
+}
+
+/// Count stations in `iw dev <if> station dump` output.
+pub fn count_stations(out: &str) -> usize {
+    out.lines().filter(|l| l.starts_with("Station ")).count()
+}
+
+/// Query the access point with `iw` (nl80211 station dumps need no privileges), or `None`
+/// when `iw` is unavailable.
+pub fn read_ap_status(iface: &str) -> Option<ApStatus> {
+    let run = |args: &[&str]| -> Option<String> {
+        let out = Command::new(IW).args(args).output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    if !Path::new(IW).exists() {
+        return None;
+    }
+    let mut status = run(&["dev", iface, "info"])
+        .map(|o| parse_iw_info(&o))
+        .unwrap_or_default();
+    if status.active {
+        status.clients = run(&["dev", iface, "station", "dump"]).map_or(0, |o| count_stations(&o));
+    }
+    Some(status)
 }
 
 /// Supported power actions.
@@ -186,6 +317,63 @@ mod tests {
         assert_eq!(write_backlight(&dev, 0).expect("write"), 26);
         assert_eq!(write_backlight(&dev, 9999).expect("write"), 255);
         let _ = fs::remove_dir_all(&class_dir);
+    }
+
+    #[test]
+    fn computes_cpu_load_between_samples() {
+        let a = parse_cpu_times("cpu  100 50 50 700 100 0 0 0 0 0\ncpu0 1 2 3 4\n").expect("a");
+        assert_eq!(
+            a,
+            CpuTimes {
+                busy: 200,
+                total: 1000
+            }
+        );
+        let b = parse_cpu_times("cpu  200 50 100 800 150 0 0 0 0 0\n").expect("b");
+        // +150 busy of +300 total.
+        assert_eq!(cpu_percent(a, b), Some(50.0));
+        assert_eq!(cpu_percent(b, b), None);
+        assert_eq!(cpu_percent(b, a), None, "counter reset");
+        assert!(parse_cpu_times("intr 1 2 3\n").is_none());
+    }
+
+    #[test]
+    fn reads_temperature_and_undervoltage_alarm() {
+        let dir = temp_dir("sensors");
+        let temp = dir.join("temp");
+        fs::write(&temp, "58534\n").expect("write temp");
+        assert!((read_temp_c(&temp).expect("temp") - 58.534).abs() < 1e-9);
+
+        let hwmon = dir.join("hwmon");
+        for (dev, name) in [("hwmon0", "cpu_thermal"), ("hwmon1", "rpi_volt")] {
+            fs::create_dir_all(hwmon.join(dev)).expect("mkdir");
+            fs::write(hwmon.join(dev).join("name"), format!("{name}\n")).expect("name");
+        }
+        assert_eq!(read_undervoltage(&hwmon), None, "alarm file missing");
+        fs::write(hwmon.join("hwmon1/in0_lcrit_alarm"), "1\n").expect("alarm");
+        assert_eq!(read_undervoltage(&hwmon), Some(true));
+        fs::write(hwmon.join("hwmon1/in0_lcrit_alarm"), "0\n").expect("alarm");
+        assert_eq!(read_undervoltage(&hwmon), Some(false));
+        assert_eq!(read_undervoltage(&dir.join("missing")), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_access_point_state() {
+        let info = "Interface wlan0\n\tifindex 3\n\taddr b8:27:eb:23:0b:fd\n\tssid Tactus\n\ttype AP\n\twiphy 0\n\tchannel 36 (5180 MHz), width: 20 MHz, center1: 5180 MHz\n";
+        assert_eq!(
+            parse_iw_info(info),
+            ApStatus {
+                active: true,
+                ssid: Some("Tactus".to_string()),
+                channel: Some(36),
+                clients: 0,
+            }
+        );
+        assert!(!parse_iw_info("Interface wlan0\n\ttype managed\n").active);
+        let dump = "Station aa:bb:cc:00:00:01 (on wlan0)\n\tinactive time:\t10 ms\nStation aa:bb:cc:00:00:02 (on wlan0)\n\tauthorized:\tyes\n";
+        assert_eq!(count_stations(dump), 2);
+        assert_eq!(count_stations(""), 0);
     }
 
     #[test]

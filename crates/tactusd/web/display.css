@@ -10,6 +10,12 @@ body.display-body {
   -webkit-user-select: none;
 }
 
+/* Touch-only kiosk: never show the compositor's mouse pointer over the UI. */
+body.display-body,
+body.display-body * {
+  cursor: none !important;
+}
+
 .display {
   height: 100vh;
   display: grid;
@@ -31,6 +37,19 @@ body.display-body {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+/* Nine status chips share 800 px: keep them compact. */
+.d-status .pill,
+.d-status .badge {
+  padding: 5px 8px;
+  font-size: 0.66rem;
+  letter-spacing: 0.04em;
+}
+
+.d-sys-pill {
+  gap: 6px;
+  min-width: 104px;
 }
 
 /* Panels */
@@ -167,6 +186,9 @@ body.display-body {
   letter-spacing: 0.03em;
 }
 
+.d-seg-6 {
+  grid-template-columns: repeat(6, 1fr);
+}
 
 /* System panel */
 .power-actions {

@@ -14,7 +14,7 @@ use std::time::Duration;
 use rtrb::{Consumer, Producer};
 use tactus_protocol::{
     is_valid_audio_ppqn, normalize_output_matches, AppState, EngineCommand, MidiPortInfo,
-    RtCommand, TactusConfig, TelemetrySnapshot,
+    RtCommand, TactusConfig, TelemetrySnapshot, MAX_DISPLAY_DIM_AFTER_S,
 };
 use tactus_sync_core::{MAX_VALID_BPM, MIN_VALID_BPM};
 use tokio::sync::{mpsc, watch};
@@ -360,6 +360,16 @@ impl StateHub {
 
     async fn handle_command(&mut self, cmd: EngineCommand) {
         match cmd {
+            EngineCommand::SetDisplayDimAfter(seconds) => {
+                if seconds > MAX_DISPLAY_DIM_AFTER_S {
+                    log_warn!("ignoring out-of-bounds SetDisplayDimAfter({seconds})");
+                    return;
+                }
+                self.config.display.dim_after_s = seconds;
+                self.state_tx
+                    .send_modify(|state| state.display_dim_after_s = seconds);
+                self.persister.schedule_save(self.config.clone());
+            }
             EngineCommand::SelectMidiPorts { input, outputs } => {
                 self.config.midi.input_port_match = input.trim().to_string();
                 self.config.midi.output_port_matches = normalize_output_matches(outputs);
@@ -603,6 +613,7 @@ pub async fn run_control_plane(args: ControlPlaneArgs) {
         midi_input_match: args.config.midi.input_port_match.clone(),
         midi_output_matches: args.config.midi.output_port_matches.clone(),
         audio_sync: args.audio_ctrl.status(),
+        display_dim_after_s: args.config.display.dim_after_s,
         ..AppState::default()
     };
 

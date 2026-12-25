@@ -62,7 +62,24 @@ pub struct SystemControls {
     backlight_class_dir: PathBuf,
     power_enabled: bool,
     power_exec: PowerExecutor,
+    /// Brightness to restore while the display is auto-dimmed (`None` = not dimmed).
+    dim_saved: Arc<std::sync::Mutex<Option<u32>>>,
+    /// Host health sources for `/api/system/stats`.
+    proc_stat: PathBuf,
+    thermal_temp: PathBuf,
+    hwmon_class_dir: PathBuf,
+    /// Previous CPU sample; load is reported over the interval between stats requests.
+    cpu_prev: Arc<std::sync::Mutex<Option<system::CpuTimes>>>,
+    /// Access point reader (spawns `iw`; overridable in tests) and its last cached result.
+    ap_reader: Arc<dyn Fn() -> Option<system::ApStatus> + Send + Sync>,
+    ap_cache: Arc<std::sync::Mutex<Option<CachedAp>>>,
 }
+
+/// Last access point reading and when it was taken.
+type CachedAp = (std::time::Instant, Option<system::ApStatus>);
+
+/// Re-query the access point at most this often (each query spawns `iw` twice).
+const AP_STATUS_TTL: Duration = Duration::from_secs(5);
 
 impl Default for SystemControls {
     fn default() -> Self {
@@ -70,6 +87,13 @@ impl Default for SystemControls {
             backlight_class_dir: PathBuf::from(system::BACKLIGHT_CLASS_DIR),
             power_enabled: system::power_supported(),
             power_exec: Arc::new(system::run_power_action),
+            dim_saved: Arc::default(),
+            proc_stat: PathBuf::from(system::PROC_STAT),
+            thermal_temp: PathBuf::from(system::THERMAL_TEMP),
+            hwmon_class_dir: PathBuf::from(system::HWMON_CLASS_DIR),
+            cpu_prev: Arc::default(),
+            ap_reader: Arc::new(|| system::read_ap_status(system::AP_INTERFACE)),
+            ap_cache: Arc::default(),
         }
     }
 }
@@ -290,6 +314,8 @@ fn build_router_with_system(
         .route("/api/system", get(api_system))
         .route("/api/system/brightness", post(api_system_brightness))
         .route("/api/system/power", post(api_system_power))
+        .route("/api/system/dim", post(api_system_dim))
+        .route("/api/system/stats", get(api_system_stats))
         .with_state(state)
 }
 
@@ -409,15 +435,21 @@ async fn api_system(State(state): State<WebAppState>, parts: Parts) -> Response 
         )
             .into_response();
     }
+    let dim_saved = *lock_or_recover(&state.system.dim_saved);
     let backlight = read_backlight_info(state.system.backlight_class_dir.clone())
         .await
-        .map(|b| serde_json::json!({ "brightness": b.brightness, "max": b.max, "min": b.min }));
+        .map(|b| {
+            // While dimmed, report the brightness the next touch restores, not the dim level.
+            let brightness = dim_saved.map_or(b.brightness, |saved| saved.clamp(b.min, b.max));
+            serde_json::json!({ "brightness": brightness, "max": b.max, "min": b.min })
+        });
     (
         [(header::CACHE_CONTROL, "no-store")],
         Json(serde_json::json!({
             "local": true,
             "backlight": backlight,
             "power": state.system.power_enabled,
+            "dimmed": dim_saved.is_some(),
         })),
     )
         .into_response()
@@ -439,19 +471,32 @@ async fn api_system_brightness(
         return system_error(StatusCode::BAD_REQUEST, "expected {\"value\": <integer>}");
     };
     let class_dir = state.system.backlight_class_dir.clone();
+    let dim_saved = Arc::clone(&state.system.dim_saved);
     let result = tokio::task::spawn_blocking(move || {
-        let dev = system::find_backlight(&class_dir).ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, "no backlight device")
-        })?;
-        system::write_backlight(&dev, value)
+        let dev = find_backlight_or_err(&class_dir)?;
+        let applied = system::write_backlight(&dev, value)?;
+        // An explicit brightness choice ends any auto-dim.
+        *lock_or_recover(&dim_saved) = None;
+        Ok(applied)
     })
     .await;
+    backlight_response(
+        result,
+        |applied| serde_json::json!({ "brightness": applied }),
+    )
+}
+
+fn find_backlight_or_err(class_dir: &std::path::Path) -> std::io::Result<PathBuf> {
+    system::find_backlight(class_dir)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no backlight device"))
+}
+
+fn backlight_response<T>(
+    result: Result<std::io::Result<T>, tokio::task::JoinError>,
+    body: impl FnOnce(T) -> serde_json::Value,
+) -> Response {
     match result {
-        Ok(Ok(applied)) => (
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(serde_json::json!({ "brightness": applied })),
-        )
-            .into_response(),
+        Ok(Ok(value)) => ([(header::CACHE_CONTROL, "no-store")], Json(body(value))).into_response(),
         Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => {
             system_error(StatusCode::NOT_FOUND, "no backlight device")
         }
@@ -461,6 +506,105 @@ async fn api_system_brightness(
         }
         Err(_) => system_error(StatusCode::INTERNAL_SERVER_ERROR, "brightness task failed"),
     }
+}
+
+/// Host health for the local display's top bar: CPU busy percentage since the previous
+/// request (`null` on the first one), SoC temperature in °C, and the live Raspberry Pi
+/// under-voltage alarm. Each field is `null` when the host lacks the sensor.
+async fn api_system_stats(State(state): State<WebAppState>, parts: Parts) -> Response {
+    if !is_local_peer(&parts) {
+        return system_error(StatusCode::FORBIDDEN, "local display only");
+    }
+    let sys = state.system.clone();
+    let stats = tokio::task::spawn_blocking(move || {
+        let cpu_pct = system::read_cpu_times(&sys.proc_stat).ok().and_then(|now| {
+            let prev = lock_or_recover(&sys.cpu_prev).replace(now);
+            prev.and_then(|prev| system::cpu_percent(prev, now))
+        });
+        let temp_c = system::read_temp_c(&sys.thermal_temp).ok();
+        let undervoltage = system::read_undervoltage(&sys.hwmon_class_dir);
+        let ap = {
+            let mut cache = lock_or_recover(&sys.ap_cache);
+            match &*cache {
+                Some((at, ap)) if at.elapsed() < AP_STATUS_TTL => ap.clone(),
+                _ => {
+                    let ap = (sys.ap_reader)();
+                    *cache = Some((std::time::Instant::now(), ap.clone()));
+                    ap
+                }
+            }
+        };
+        let ap = ap.map(|ap| {
+            serde_json::json!({
+                "active": ap.active,
+                "ssid": ap.ssid,
+                "channel": ap.channel,
+                "clients": ap.clients,
+            })
+        });
+        serde_json::json!({
+            "cpu_pct": cpu_pct.map(|v| (v * 10.0).round() / 10.0),
+            "temp_c": temp_c.map(|v| (v * 10.0).round() / 10.0),
+            "undervoltage": undervoltage,
+            "ap": ap,
+        })
+    })
+    .await;
+    match stats {
+        Ok(body) => ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response(),
+        Err(_) => system_error(StatusCode::INTERNAL_SERVER_ERROR, "stats task failed"),
+    }
+}
+
+fn lock_or_recover<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Auto-dim (`{"dimmed": true}`) or wake (`{"dimmed": false}`) the local display. Dimming
+/// remembers the current brightness and drops to the minimum; waking restores it (or full
+/// brightness if the remembered level was already the minimum, e.g. after a restart while dim).
+async fn api_system_dim(
+    State(state): State<WebAppState>,
+    parts: Parts,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    if !is_local_peer(&parts) {
+        return system_error(StatusCode::FORBIDDEN, "local display only");
+    }
+    let Some(dimmed) = body.get("dimmed").and_then(serde_json::Value::as_bool) else {
+        return system_error(StatusCode::BAD_REQUEST, "expected {\"dimmed\": <bool>}");
+    };
+    let class_dir = state.system.backlight_class_dir.clone();
+    let dim_saved = Arc::clone(&state.system.dim_saved);
+    let result = tokio::task::spawn_blocking(move || {
+        let dev = find_backlight_or_err(&class_dir)?;
+        let mut saved = lock_or_recover(&dim_saved);
+        let current = system::read_backlight(&dev)?;
+        match (dimmed, *saved) {
+            (true, None) => {
+                *saved = Some(current.brightness);
+                system::write_backlight(&dev, current.min)?;
+            }
+            (false, Some(level)) => {
+                let target = if level <= current.min {
+                    current.max
+                } else {
+                    level
+                };
+                system::write_backlight(&dev, target)?;
+                *saved = None;
+            }
+            // Already in the requested state.
+            _ => {}
+        }
+        let brightness = saved.unwrap_or(system::read_backlight(&dev)?.brightness);
+        Ok((saved.is_some(), brightness))
+    })
+    .await;
+    backlight_response(
+        result,
+        |(dimmed, brightness)| serde_json::json!({ "dimmed": dimmed, "brightness": brightness }),
+    )
 }
 
 async fn api_system_power(
@@ -1073,6 +1217,8 @@ mod tests {
         let (_shutdown_tx, shutdown_rx) = watch::channel(false);
         let (power_tx, power_rx) = std::sync::mpsc::channel();
         let power_tx = std::sync::Mutex::new(power_tx);
+        // Fake sensors live next to the fake backlight devices.
+        let backlight_class_dir_for_stats = backlight_class_dir.clone();
         let system = SystemControls {
             backlight_class_dir,
             power_enabled: true,
@@ -1084,6 +1230,20 @@ mod tests {
                     .expect("record power action");
                 Ok(())
             }),
+            dim_saved: Arc::default(),
+            proc_stat: backlight_class_dir_for_stats.join("stat"),
+            thermal_temp: backlight_class_dir_for_stats.join("temp"),
+            hwmon_class_dir: backlight_class_dir_for_stats.join("hwmon"),
+            cpu_prev: Arc::default(),
+            ap_reader: Arc::new(|| {
+                Some(system::ApStatus {
+                    active: true,
+                    ssid: Some("Tactus".to_string()),
+                    channel: Some(36),
+                    clients: 2,
+                })
+            }),
+            ap_cache: Arc::default(),
         };
         let mut router =
             build_router_with_system(ControlHandle { state_rx, cmd_tx }, shutdown_rx, system);
@@ -1091,6 +1251,108 @@ mod tests {
             router = router.layer(axum::Extension(ConnectInfo(addr)));
         }
         (router, power_rx)
+    }
+
+    #[tokio::test]
+    async fn local_display_auto_dims_and_restores_brightness() {
+        let class_dir = fake_backlight_dir("dim");
+        let bl = class_dir.join("10-0045/brightness");
+        let read_bl = || {
+            std::fs::read_to_string(&bl)
+                .expect("read")
+                .trim()
+                .to_string()
+        };
+        let (router, _) = system_test_router(
+            Some(SocketAddr::from(([127, 0, 0, 1], 40010))),
+            class_dir.clone(),
+        );
+        let srv = RouterServer::spawn(router);
+        let dim = |on: bool| {
+            let body = format!(r#"{{"dimmed":{on}}}"#);
+            let srv = &srv;
+            async move {
+                srv.request("POST", "/api/system/dim", "application/json", &body)
+                    .await
+            }
+        };
+
+        let (status, body) = dim(true).await;
+        assert!(status.contains("200"), "{status}");
+        assert_eq!(body, r#"{"brightness":200,"dimmed":true}"#);
+        assert_eq!(read_bl(), "26");
+        // Dimming twice keeps the original level, and GET reports it, not the dim level.
+        dim(true).await;
+        let (_, body) = srv.request("GET", "/api/system", "text/plain", "").await;
+        let json: serde_json::Value = serde_json::from_str(&body).expect("system json");
+        assert_eq!(json["dimmed"], true);
+        assert_eq!(json["backlight"]["brightness"], 200);
+
+        let (_, body) = dim(false).await;
+        assert_eq!(body, r#"{"brightness":200,"dimmed":false}"#);
+        assert_eq!(read_bl(), "200");
+
+        // Remembered level at the minimum (e.g. tactusd restarted while dim): wake to full.
+        std::fs::write(&bl, "26\n").expect("set dim");
+        dim(true).await;
+        dim(false).await;
+        assert_eq!(read_bl(), "255");
+
+        // Moving the slider while dimmed cancels the dim; a later wake changes nothing.
+        dim(true).await;
+        srv.request(
+            "POST",
+            "/api/system/brightness",
+            "application/json",
+            r#"{"value":100}"#,
+        )
+        .await;
+        let (_, body) = dim(false).await;
+        assert_eq!(body, r#"{"brightness":100,"dimmed":false}"#);
+        assert_eq!(read_bl(), "100");
+
+        let (status, _) = srv
+            .request("POST", "/api/system/dim", "application/json", r#"{"on":1}"#)
+            .await;
+        assert!(status.contains("400"), "{status}");
+        let _ = std::fs::remove_dir_all(&class_dir);
+    }
+
+    #[tokio::test]
+    async fn local_display_reads_host_stats() {
+        let dir = fake_backlight_dir("stats");
+        std::fs::write(dir.join("stat"), "cpu  100 0 100 800 0 0 0 0 0 0\n").expect("stat");
+        std::fs::write(dir.join("temp"), "61234\n").expect("temp");
+        let (router, _) =
+            system_test_router(Some(SocketAddr::from(([127, 0, 0, 1], 40020))), dir.clone());
+        let srv = RouterServer::spawn(router);
+
+        let (status, body) = srv
+            .request("GET", "/api/system/stats", "text/plain", "")
+            .await;
+        assert!(status.contains("200"), "{status}");
+        assert_eq!(
+            body,
+            r#"{"ap":{"active":true,"channel":36,"clients":2,"ssid":"Tactus"},"cpu_pct":null,"temp_c":61.2,"undervoltage":null}"#,
+            "first sample has no interval yet; no rpi_volt sensor"
+        );
+        std::fs::write(dir.join("stat"), "cpu  175 0 100 825 0 0 0 0 0 0\n").expect("stat");
+        let (_, body) = srv
+            .request("GET", "/api/system/stats", "text/plain", "")
+            .await;
+        let json: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(json["cpu_pct"], 75.0);
+
+        let (router, _) = system_test_router(
+            Some(SocketAddr::from(([10, 42, 0, 23], 50125))),
+            dir.clone(),
+        );
+        let srv = RouterServer::spawn(router);
+        let (status, _) = srv
+            .request("GET", "/api/system/stats", "text/plain", "")
+            .await;
+        assert!(status.contains("403"), "{status}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn fake_backlight_dir(name: &str) -> PathBuf {
@@ -1140,6 +1402,20 @@ mod tests {
                 "remote client must never trigger power actions"
             );
         }
+        let (router, _) = system_test_router(
+            Some(SocketAddr::from(([10, 42, 0, 23], 50124))),
+            class_dir.clone(),
+        );
+        let srv = RouterServer::spawn(router);
+        let (status, _) = srv
+            .request(
+                "POST",
+                "/api/system/dim",
+                "application/json",
+                r#"{"dimmed":true}"#,
+            )
+            .await;
+        assert!(status.contains("403"), "{status}");
         let brightness =
             std::fs::read_to_string(class_dir.join("10-0045/brightness")).expect("read");
         assert_eq!(

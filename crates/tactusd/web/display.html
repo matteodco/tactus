@@ -16,6 +16,9 @@
         <h1>tac<span id="brand-dot" class="brand-dot"></span>tus</h1>
       </div>
       <div class="d-status">
+        <span id="uv-pill" class="pill pill-offline hidden" title="Power supply voltage too low">LOW POWER</span>
+        <span id="sys-pill" class="pill pill-neutral d-sys-pill hidden" aria-label="CPU load and temperature"><span id="cpu-val">CPU --%</span><span id="temp-val">--°C</span></span>
+        <span id="ap-pill" class="pill pill-neutral hidden" aria-label="WiFi access point">AP --</span>
         <span id="dir-label" class="badge badge-neutral">LINK → MIDI</span>
         <span id="transport-badge" class="badge badge-stopped">STOPPED</span>
         <span id="lock-badge" class="badge badge-master">LINK CLOCK</span>
@@ -160,6 +163,21 @@
               <span id="brightness-readout" class="mono-val">100%</span>
             </div>
             <input id="brightness-slider" type="range" min="0" max="255" step="1" value="255" aria-label="Display brightness">
+          </div>
+          <div id="dim-block" class="offset-block hidden">
+            <div class="offset-header">
+              <span class="control-title">Dim After</span>
+              <span id="dim-readout" class="mono-val">Off</span>
+            </div>
+            <div class="segmented d-seg-6" role="group" aria-label="Dim the display after">
+              <button type="button" class="seg-btn" data-dim-after="0">Off</button>
+              <button type="button" class="seg-btn" data-dim-after="15">15s</button>
+              <button type="button" class="seg-btn" data-dim-after="30">30s</button>
+              <button type="button" class="seg-btn" data-dim-after="60">1m</button>
+              <button type="button" class="seg-btn" data-dim-after="300">5m</button>
+              <button type="button" class="seg-btn" data-dim-after="600">10m</button>
+            </div>
+            <div class="control-sub">Touch the screen to wake it.</div>
           </div>
           <p id="system-unavailable" class="empty-hint hidden">System controls are unavailable on this board.</p>
         </div>

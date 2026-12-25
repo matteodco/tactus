@@ -83,4 +83,7 @@ pub struct AppState {
     /// Live status and settings of the optional ALSA audio CV clock/reset output.
     #[serde(default)]
     pub audio_sync: AudioSyncStatus,
+    /// Seconds of inactivity before the local display dims (`0` = never).
+    #[serde(default)]
+    pub display_dim_after_s: u32,
 }

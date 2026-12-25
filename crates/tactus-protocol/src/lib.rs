@@ -15,8 +15,9 @@ pub mod telemetry;
 
 pub use command::{Direction, EngineCommand, RtCommand};
 pub use config::{
-    is_valid_audio_ppqn, normalize_output_matches, AudioSyncConfig, ConfigError, McuBridgeConfig,
-    MidiConfig, SyncConfig, TactusConfig, WebConfig, MAX_MIDI_OUTPUTS,
+    is_valid_audio_ppqn, normalize_output_matches, AudioSyncConfig, ConfigError, DisplayConfig,
+    McuBridgeConfig, MidiConfig, SyncConfig, TactusConfig, WebConfig, MAX_DISPLAY_DIM_AFTER_S,
+    MAX_MIDI_OUTPUTS,
 };
 pub use state::{AppState, AudioSyncStatus, MidiPortInfo};
 pub use telemetry::{LockState, TelemetrySnapshot};
@@ -351,6 +352,7 @@ midi_offset_ms = -3.5
             midi_input_match: "OP-XY".to_string(),
             midi_output_matches: vec!["WIDI".to_string(), "OP-XY".to_string()],
             audio_sync: AudioSyncStatus::default(),
+            display_dim_after_s: 45,
         };
 
         let json = serde_json::to_string(&state).expect("state serialize");
@@ -371,6 +373,23 @@ midi_offset_ms = -3.5
         assert!(legacy_back.selected_midi_outputs.is_empty());
         assert_eq!(legacy_back.selected_midi_input, state.selected_midi_input);
         assert_eq!(legacy_back.audio_sync, AudioSyncStatus::default());
+    }
+
+    #[test]
+    fn display_dim_command_and_config() {
+        let cmd: EngineCommand =
+            serde_json::from_str(r#"{"set_display_dim_after":60}"#).expect("dim deserialize");
+        assert_eq!(cmd, EngineCommand::SetDisplayDimAfter(60));
+        assert!(RtCommand::try_from(&cmd).is_err());
+
+        assert_eq!(TactusConfig::default().display.dim_after_s, 0);
+        let cfg: TactusConfig = toml::from_str("[display]\ndim_after_s = 30\n").expect("toml");
+        assert_eq!(cfg.display.dim_after_s, 30);
+        assert!(cfg.validate().is_ok());
+
+        let mut bad = TactusConfig::default();
+        bad.display.dim_after_s = MAX_DISPLAY_DIM_AFTER_S + 1;
+        assert!(bad.validate().is_err());
     }
 
     #[test]
