@@ -139,9 +139,9 @@ On WiFi-only boards (such as Pi Zero W / Zero 2 W / 3A+), the script stages ever
 
 ### CV / Audio Sync (Eurorack / Modular)
 
-- **Enable & Status:** Toggle **`CV / Audio Sync`** on to stream continuous `48 kHz` stereo CV pulses over ALSA (default card match: `ArduinoImolaHPH` on the Arduino UNO Media Carrier). Works in both `Link → MIDI` and `MIDI → Link` modes.
+- **Enable & Status:** Toggle **`CV / Audio Sync`** on to stream continuous `48 kHz` stereo CV pulses over ALSA (default card match `auto`: the Arduino UNO Media Carrier headphone output `ArduinoImolaHPH`, else the Raspberry Pi 3.5 mm jack `Headphones`; set `card_match` in `config.toml` for a USB sound card). Works in both `Link → MIDI` and `MIDI → Link` modes.
 - **Cable & Channel Mapping (`A2` Headphone Out):** Use a standard **3.5 mm TRS-to-dual-TS splitter** into **Eurorack inputs only** (**Left / Tip** = Clock, **Right / Ring** = Reset). Do not use `A3` (differential Ear Out) with mono TS cables.
-- **Controls:** Choose **Clock PPQN** (`1`, `2`, `4`, or `24`), **Pulse Polarity** (`Unipolar 0/+1.8 V` or `Bipolar ±1.8 V`), **`Reset on Stop`**, and **`CV Latency Offset`** (`-50.0` to `+50.0 ms`). On `Start`, a `2 ms` Reset pulse fires `3 ms` before `Clock #0` so modular sequencers finish resetting cleanly before the first beat.
+- **Controls:** Choose **Clock PPQN** (`1`, `2`, `4`, or `24`), **Pulse Polarity** (`Unipolar 0/+1.8 V` or `Bipolar ±1.8 V`), **`Reset on Stop`**, **`CV Latency Offset`** (`-50.0` to `+50.0 ms`), and, on the local display, **`Output Level`** (`0`, `-6`, `-12`, `-20 dB`; keep `0 dB` for clock inputs and lower it before listening on headphones). On `Start`, a `2 ms` Reset pulse fires `3 ms` before `Clock #0` so modular sequencers finish resetting cleanly before the first beat.
 - **Voltage Note:** The UNO Q `PM4125` headphone stage outputs **~+1.8 V peak (~3.6 Vpp)**—enough cable-only for low-threshold modules (e.g., Instruo Tàgh, Korg Volca, Pocket Operators); higher-threshold inputs (e.g., Moog Labyrinth ≥2.5 V) require a rack gain/attenuverter utility. See [docs/cv-audio-sync-feasibility.md](docs/cv-audio-sync-feasibility.md) for bench measurements.
 
 ### Local Display UI (`/display`, Board Touchscreen Only)

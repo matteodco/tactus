@@ -1,19 +1,19 @@
 //! Dedicated `rt-audio` worker thread streaming continuous ALSA PCM CV Clock + Reset pulses.
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI16, AtomicI32, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 #[cfg(target_os = "linux")]
 use std::time::Duration;
 
 use rtrb::Consumer;
-use tactus_protocol::{AudioSyncConfig, AudioSyncStatus};
+use tactus_protocol::{AudioSyncConfig, AudioSyncStatus, AUDIO_CARD_AUTO};
 
 #[cfg(target_os = "linux")]
 use crate::audio::pcm_uapi::{configure_unoq_hph_mixer, find_pcm_card, AlsaPcmOut};
 #[cfg(target_os = "linux")]
 use crate::audio::synth::AudioRuntimeConfig;
-use crate::audio::synth::{AudioSyncEvent, AudioSyncSynth};
+use crate::audio::synth::{level_db_to_amplitude, AudioSyncEvent, AudioSyncSynth};
 #[cfg(target_os = "linux")]
 use crate::clock::now_mono_ns;
 #[cfg(target_os = "linux")]
@@ -29,6 +29,33 @@ pub const AUDIO_SCHED_FIFO_PRIO: i32 = 70;
 #[cfg(target_os = "linux")]
 const CARD_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 
+/// Cards tried in order when `card_match = "auto"`: UNO Q headphones, then the
+/// Raspberry Pi 3.5 mm jack (card ID `Headphones` on Pi 3/4 kernels).
+const AUTO_CARD_CANDIDATES: [&str; 2] = ["ArduinoImolaHPH", "Headphones"];
+
+/// Match rules to try, in order, for a configured `card_match`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn card_candidates(card_match: &str) -> Vec<&str> {
+    if card_match.trim().eq_ignore_ascii_case(AUDIO_CARD_AUTO) {
+        AUTO_CARD_CANDIDATES.to_vec()
+    } else {
+        vec![card_match]
+    }
+}
+
+/// Status text shown while no matching card is present.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn waiting_for_card_message(card_match: &str) -> String {
+    if card_match.trim().eq_ignore_ascii_case(AUDIO_CARD_AUTO) {
+        format!(
+            "Sound card not found (looked for {})",
+            AUTO_CARD_CANDIDATES.join(" or ")
+        )
+    } else {
+        format!("Sound card not found (looked for {card_match})")
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct AudioWorkerState {
     active: bool,
@@ -43,6 +70,8 @@ struct SharedAudioState {
     bipolar: AtomicBool,
     reset_on_stop: AtomicBool,
     offset_tenths: AtomicI32,
+    level_db: AtomicI16,
+    amplitude: AtomicI16,
     shutdown: AtomicBool,
     card_match: String,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -61,6 +90,8 @@ impl SharedAudioState {
             bipolar: AtomicBool::new(cfg.bipolar),
             reset_on_stop: AtomicBool::new(cfg.reset_on_stop),
             offset_tenths: AtomicI32::new((cfg.offset_ms * 10.0).round() as i32),
+            level_db: AtomicI16::new(i16::from(cfg.level_db)),
+            amplitude: AtomicI16::new(level_db_to_amplitude(cfg.level_db)),
             shutdown: AtomicBool::new(false),
             card_match: cfg.card_match.clone(),
             unoq_gain_db: cfg.unoq_gain_db,
@@ -78,6 +109,7 @@ impl SharedAudioState {
             bipolar: self.bipolar.load(Ordering::Acquire),
             reset_on_stop: self.reset_on_stop.load(Ordering::Acquire),
             offset_ms: (self.offset_tenths.load(Ordering::Acquire) as f32) / 10.0,
+            amplitude: self.amplitude.load(Ordering::Acquire),
         }
     }
 
@@ -136,6 +168,12 @@ impl AudioSyncController {
         self.shared
             .offset_tenths
             .store((cfg.offset_ms * 10.0).round() as i32, Ordering::Release);
+        self.shared
+            .level_db
+            .store(i16::from(cfg.level_db), Ordering::Release);
+        self.shared
+            .amplitude
+            .store(level_db_to_amplitude(cfg.level_db), Ordering::Release);
         self.rt_enabled_flag.store(cfg.enabled, Ordering::Release);
         self.shared.enabled.store(cfg.enabled, Ordering::Release);
         self.shared.wake_cv.notify_all();
@@ -160,6 +198,7 @@ impl AudioSyncController {
             bipolar: self.shared.bipolar.load(Ordering::Acquire),
             reset_on_stop: self.shared.reset_on_stop.load(Ordering::Acquire),
             offset_ms: (self.shared.offset_tenths.load(Ordering::Acquire) as f32) / 10.0,
+            level_db: i8::try_from(self.shared.level_db.load(Ordering::Acquire)).unwrap_or(0),
             error: ws.error,
         }
     }
@@ -222,15 +261,14 @@ fn run_audio_worker(shared: Arc<SharedAudioState>, mut ev_rx: Consumer<AudioSync
         {
             let card_match = shared.card_match.as_str();
 
-            let card = match find_pcm_card(card_match) {
+            let found = card_candidates(card_match)
+                .into_iter()
+                .find_map(|candidate| find_pcm_card(candidate).transpose());
+            let card = match found.transpose() {
                 Ok(Some(c)) => c,
                 Ok(None) => {
                     while ev_rx.pop().is_ok() {}
-                    shared.update_status(
-                        false,
-                        None,
-                        Some(format!("Waiting for ALSA card `{card_match}`")),
-                    );
+                    shared.update_status(false, None, Some(waiting_for_card_message(card_match)));
                     if let Ok(guard) = shared.worker_state.lock() {
                         let _ = shared.wake_cv.wait_timeout(guard, CARD_RETRY_INTERVAL);
                     }
@@ -283,8 +321,7 @@ fn run_audio_worker(shared: Arc<SharedAudioState>, mut ev_rx: Consumer<AudioSync
 
             // Pre-prime one period of idle level before entering the main loop.
             let init_cfg = shared.runtime_config(pcm.sample_rate);
-            let idle_val: i16 = if init_cfg.bipolar { -32_767 } else { 0 };
-            buf.fill(idle_val);
+            buf.fill(init_cfg.idle_level());
             let _ = pcm.write_interleaved(&buf);
 
             while shared.enabled.load(Ordering::Acquire) && !shared.shutdown.load(Ordering::Acquire)
@@ -305,8 +342,7 @@ fn run_audio_worker(shared: Arc<SharedAudioState>, mut ev_rx: Consumer<AudioSync
                     if raw == libc::EPIPE {
                         log_warn!("rt-audio PCM underrun (EPIPE); recovering");
                         if pcm.prepare().is_ok() {
-                            let idle_val: i16 = if cfg.bipolar { -32_767 } else { 0 };
-                            buf.fill(idle_val);
+                            buf.fill(cfg.idle_level());
                             let _ = pcm.write_interleaved(&buf);
                         }
                         continue;
@@ -320,5 +356,25 @@ fn run_audio_worker(shared: Arc<SharedAudioState>, mut ev_rx: Consumer<AudioSync
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_card_match_tries_known_onboard_outputs() {
+        assert_eq!(card_candidates("auto"), ["ArduinoImolaHPH", "Headphones"]);
+        assert_eq!(card_candidates(" Auto "), ["ArduinoImolaHPH", "Headphones"]);
+        assert_eq!(card_candidates("USB Audio"), ["USB Audio"]);
+        assert_eq!(
+            waiting_for_card_message("auto"),
+            "Sound card not found (looked for ArduinoImolaHPH or Headphones)"
+        );
+        assert_eq!(
+            waiting_for_card_message("ArduinoImolaHPH"),
+            "Sound card not found (looked for ArduinoImolaHPH)"
+        );
     }
 }

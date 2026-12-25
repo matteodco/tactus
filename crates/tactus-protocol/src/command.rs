@@ -47,6 +47,8 @@ pub enum EngineCommand {
     SetAudioSyncResetOnStop(bool),
     /// Set signed audio CV latency offset in milliseconds (`-50.0..=50.0`).
     SetAudioSyncOffsetMs(f32),
+    /// Set audio CV pulse level relative to full scale in dB (`-40..=0`).
+    SetAudioSyncLevelDb(i8),
     /// Dim the local display after this many idle seconds (`0` = never, max
     /// [`MAX_DISPLAY_DIM_AFTER_S`](crate::config::MAX_DISPLAY_DIM_AFTER_S)).
     SetDisplayDimAfter(u32),
@@ -96,7 +98,8 @@ impl TryFrom<&EngineCommand> for RtCommand {
             | EngineCommand::SetAudioSyncPpqn(_)
             | EngineCommand::SetAudioSyncBipolar(_)
             | EngineCommand::SetAudioSyncResetOnStop(_)
-            | EngineCommand::SetAudioSyncOffsetMs(_) => Err(()),
+            | EngineCommand::SetAudioSyncOffsetMs(_)
+            | EngineCommand::SetAudioSyncLevelDb(_) => Err(()),
             // Local display settings are handled by the async control plane.
             EngineCommand::SetDisplayDimAfter(_) => Err(()),
         }

@@ -190,6 +190,31 @@ body.display-body * {
   grid-template-columns: repeat(6, 1fr);
 }
 
+/* CV panel: missing sound card warning */
+.d-warning {
+  padding: 10px 12px;
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  border-radius: 12px;
+  background: var(--amber-dim);
+  color: var(--amber);
+}
+
+.d-warning-title {
+  font-weight: 700;
+  font-size: 0.85rem;
+}
+
+.section-label .mono-val {
+  margin-left: 6px;
+  text-transform: none;
+}
+
+.d-warning-detail {
+  margin-top: 2px;
+  color: var(--text);
+  font-size: 0.75rem;
+}
+
 /* System panel */
 .power-actions {
   display: grid;

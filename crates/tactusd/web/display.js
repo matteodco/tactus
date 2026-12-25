@@ -64,6 +64,11 @@
     midiEmptyHint: $("midi-empty-hint"),
     cvEnableToggle: $("cv-enable-toggle"),
     cvStatusSub: $("cv-status-sub"),
+    cvWarning: $("cv-warning"),
+    cvWarningTitle: $("cv-warning-title"),
+    cvWarningDetail: $("cv-warning-detail"),
+    cvLevelButtons: all("[data-cv-level]"),
+    cvLevelReadout: $("cv-level-readout"),
     cvPpqnButtons: all("[data-cv-ppqn]"),
     cvBipolarButtons: all("[data-cv-bipolar]"),
     cvResetStopToggle: $("cv-reset-stop-toggle"),
@@ -788,7 +793,23 @@
     } else if (cv.active) {
       els.cvStatusSub.textContent = `Active · ${cv.attached_card || cv.card_match}`;
     } else {
-      els.cvStatusSub.textContent = cv.error || `Waiting for ${cv.card_match}`;
+      els.cvStatusSub.textContent = "Not running";
+    }
+    // Only warn once the worker reports why it is not streaming (avoids a flash at startup).
+    const problem = enabled && !cv.active && Boolean(cv.error);
+    els.cvWarning.classList.toggle("hidden", !problem);
+    if (problem) {
+      const detail = cv.error;
+      const looked = /^Sound card not found \(looked for (.*)\)$/.exec(detail);
+      els.cvWarningTitle.textContent = looked ? "No sound card found" : "CV output stopped";
+      els.cvWarningDetail.textContent = looked
+        ? `Looked for ${looked[1]}. Plug in the card, or set card_match in config.toml.`
+        : detail;
+    }
+    const levelDb = Number(cv.level_db) || 0;
+    els.cvLevelReadout.textContent = `${levelDb} dB`;
+    for (const btn of els.cvLevelButtons) {
+      btn.classList.toggle("active", Number(btn.dataset.cvLevel) === levelDb);
     }
     for (const btn of els.cvPpqnButtons) {
       btn.classList.toggle("active", Number(btn.dataset.cvPpqn) === Number(cv.ppqn));
@@ -1178,6 +1199,9 @@
 
   bindSwitch(els.cvEnableToggle, "set_audio_sync_enabled");
   bindSwitch(els.cvResetStopToggle, "set_audio_sync_reset_on_stop");
+  for (const btn of els.cvLevelButtons) {
+    btn.addEventListener("click", () => sendCommand({ set_audio_sync_level_db: Number(btn.dataset.cvLevel) }));
+  }
   for (const btn of els.cvPpqnButtons) {
     btn.addEventListener("click", () => sendCommand({ set_audio_sync_ppqn: Number(btn.dataset.cvPpqn) }));
   }

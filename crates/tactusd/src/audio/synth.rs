@@ -38,6 +38,34 @@ pub struct AudioRuntimeConfig {
     pub bipolar: bool,
     pub reset_on_stop: bool,
     pub offset_ms: f32,
+    /// Pulse high level (`1..=32_767`); idle is `0` (unipolar) or `-amplitude` (bipolar).
+    pub amplitude: i16,
+}
+
+/// Full-scale `S16_LE` pulse level (`0 dB`).
+pub const FULL_SCALE: i16 = 32_767;
+
+/// Convert a CV output level in dB (`<= 0`) to a pulse amplitude.
+///
+/// Called on the control plane, never inside `rt-audio`.
+#[must_use]
+pub fn level_db_to_amplitude(level_db: i8) -> i16 {
+    let gain = 10f64.powf(f64::from(level_db.min(0)) / 20.0);
+    (f64::from(FULL_SCALE) * gain)
+        .round()
+        .clamp(1.0, f64::from(FULL_SCALE)) as i16
+}
+
+impl AudioRuntimeConfig {
+    /// Sample value written while no pulse is active.
+    #[must_use]
+    pub const fn idle_level(&self) -> i16 {
+        if self.bipolar {
+            -self.amplitude
+        } else {
+            0
+        }
+    }
 }
 
 impl Default for AudioRuntimeConfig {
@@ -49,6 +77,7 @@ impl Default for AudioRuntimeConfig {
             bipolar: false,
             reset_on_stop: false,
             offset_ms: 0.0,
+            amplitude: FULL_SCALE,
         }
     }
 }
@@ -271,8 +300,8 @@ impl AudioSyncSynth {
             slot.active = false;
         }
 
-        let idle: i16 = if cfg.bipolar { -32_767 } else { 0 };
-        let high: i16 = 32_767;
+        let idle = cfg.idle_level();
+        let high = cfg.amplitude;
 
         for frame in 0..frames {
             for trig in &triggers[..trig_count] {
@@ -561,5 +590,32 @@ mod tests {
         synth.push_event(mk_ev(AudioSyncEventKind::Clock, 20_000_000, true), cfg, 0);
         synth.render_period(15_000_000, cfg, &mut buf);
         assert!(buf.iter().all(|&s| s == 0));
+    }
+
+    #[test]
+    fn level_db_scales_pulse_and_bipolar_idle() {
+        assert_eq!(level_db_to_amplitude(0), FULL_SCALE);
+        assert_eq!(level_db_to_amplitude(-6), 16_422);
+        assert_eq!(level_db_to_amplitude(-20), 3_277);
+        assert_eq!(level_db_to_amplitude(5), FULL_SCALE);
+        assert!(level_db_to_amplitude(i8::MIN) >= 1);
+
+        let amplitude = level_db_to_amplitude(-12);
+        let cfg = AudioRuntimeConfig {
+            pulse_width_ms: 1,
+            bipolar: true,
+            amplitude,
+            ..AudioRuntimeConfig::default()
+        };
+        let mut synth = AudioSyncSynth::new();
+        synth.push_event(mk_ev(AudioSyncEventKind::Start, 1_250_000, true), cfg, 0);
+        synth.push_event(mk_ev(AudioSyncEventKind::Clock, 1_250_000, true), cfg, 0);
+        let mut buf = [0i16; 480 * 2];
+        synth.render_period(0, cfg, &mut buf);
+
+        assert_eq!(buf[0], -amplitude);
+        assert_eq!(buf[60 * 2 + 1], amplitude);
+        assert_eq!(buf[204 * 2], amplitude);
+        assert!(buf.iter().all(|&s| s == amplitude || s == -amplitude));
     }
 }

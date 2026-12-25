@@ -15,9 +15,9 @@ pub mod telemetry;
 
 pub use command::{Direction, EngineCommand, RtCommand};
 pub use config::{
-    is_valid_audio_ppqn, normalize_output_matches, AudioSyncConfig, ConfigError, DisplayConfig,
-    McuBridgeConfig, MidiConfig, SyncConfig, TactusConfig, WebConfig, MAX_DISPLAY_DIM_AFTER_S,
-    MAX_MIDI_OUTPUTS,
+    is_valid_audio_level_db, is_valid_audio_ppqn, normalize_output_matches, AudioSyncConfig,
+    ConfigError, DisplayConfig, McuBridgeConfig, MidiConfig, SyncConfig, TactusConfig, WebConfig,
+    AUDIO_CARD_AUTO, MAX_DISPLAY_DIM_AFTER_S, MAX_MIDI_OUTPUTS, MIN_AUDIO_LEVEL_DB,
 };
 pub use state::{AppState, AudioSyncStatus, MidiPortInfo};
 pub use telemetry::{LockState, TelemetrySnapshot};
@@ -426,7 +426,15 @@ midi_offset_ms = -3.5
         cfg.audio_sync.unoq_gain_db = 7;
         assert_eq!(cfg.validate().unwrap_err().field, "audio_sync.unoq_gain_db");
         cfg.audio_sync.unoq_gain_db = 6;
+
+        assert_eq!(cfg.audio_sync.level_db, 0);
+        cfg.audio_sync.level_db = 1;
+        assert_eq!(cfg.validate().unwrap_err().field, "audio_sync.level_db");
+        cfg.audio_sync.level_db = MIN_AUDIO_LEVEL_DB - 1;
+        assert_eq!(cfg.validate().unwrap_err().field, "audio_sync.level_db");
+        cfg.audio_sync.level_db = MIN_AUDIO_LEVEL_DB;
         assert_eq!(cfg.validate(), Ok(()));
+        assert_eq!(AudioSyncConfig::default().card_match, AUDIO_CARD_AUTO);
 
         let toml_str = r#"
 [audio_sync]
@@ -438,6 +446,7 @@ bipolar = true
 reset_on_stop = true
 offset_ms = -1.5
 unoq_gain_db = 6
+level_db = -12
 "#;
         let parsed: TactusConfig = toml::from_str(toml_str).expect("audio_sync TOML should parse");
         assert!(parsed.audio_sync.enabled);
@@ -447,6 +456,7 @@ unoq_gain_db = 6
         assert!(parsed.audio_sync.reset_on_stop);
         assert_eq!(parsed.audio_sync.offset_ms, -1.5);
         assert_eq!(parsed.audio_sync.unoq_gain_db, 6);
+        assert_eq!(parsed.audio_sync.level_db, -12);
         assert_eq!(parsed.validate(), Ok(()));
     }
 
@@ -458,6 +468,7 @@ unoq_gain_db = 6
             EngineCommand::SetAudioSyncBipolar(true),
             EngineCommand::SetAudioSyncResetOnStop(true),
             EngineCommand::SetAudioSyncOffsetMs(-3.5),
+            EngineCommand::SetAudioSyncLevelDb(-12),
         ];
         for cmd in &cmds {
             assert_eq!(RtCommand::try_from(cmd), Err(()));

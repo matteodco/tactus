@@ -13,8 +13,9 @@ use std::time::Duration;
 
 use rtrb::{Consumer, Producer};
 use tactus_protocol::{
-    is_valid_audio_ppqn, normalize_output_matches, AppState, EngineCommand, MidiPortInfo,
-    RtCommand, TactusConfig, TelemetrySnapshot, MAX_DISPLAY_DIM_AFTER_S,
+    is_valid_audio_level_db, is_valid_audio_ppqn, normalize_output_matches, AppState,
+    EngineCommand, MidiPortInfo, RtCommand, TactusConfig, TelemetrySnapshot,
+    MAX_DISPLAY_DIM_AFTER_S,
 };
 use tactus_sync_core::{MAX_VALID_BPM, MIN_VALID_BPM};
 use tokio::sync::{mpsc, watch};
@@ -412,6 +413,16 @@ impl StateHub {
                     return;
                 }
                 self.config.audio_sync.offset_ms = offset_ms;
+                self.audio_ctrl.apply_config(&self.config.audio_sync);
+                self.publish_audio_state();
+                self.persister.schedule_save(self.config.clone());
+            }
+            EngineCommand::SetAudioSyncLevelDb(level_db) => {
+                if !is_valid_audio_level_db(level_db) {
+                    log_warn!("ignoring out-of-bounds SetAudioSyncLevelDb({level_db})");
+                    return;
+                }
+                self.config.audio_sync.level_db = level_db;
                 self.audio_ctrl.apply_config(&self.config.audio_sync);
                 self.publish_audio_state();
                 self.persister.schedule_save(self.config.clone());
@@ -1402,8 +1413,15 @@ mod tests {
         rig.hub
             .handle_command(EngineCommand::SetAudioSyncOffsetMs(f32::NAN))
             .await;
+        rig.hub
+            .handle_command(EngineCommand::SetAudioSyncLevelDb(3))
+            .await;
+        rig.hub
+            .handle_command(EngineCommand::SetAudioSyncLevelDb(-41))
+            .await;
         assert_eq!(rig.hub.config.audio_sync.ppqn, 4);
         assert_eq!(rig.hub.config.audio_sync.offset_ms, 0.0);
+        assert_eq!(rig.hub.config.audio_sync.level_db, 0);
 
         // Valid updates must update runtime config, published AppState, and config.toml.
         rig.hub
@@ -1421,6 +1439,9 @@ mod tests {
         rig.hub
             .handle_command(EngineCommand::SetAudioSyncOffsetMs(-2.5))
             .await;
+        rig.hub
+            .handle_command(EngineCommand::SetAudioSyncLevelDb(-12))
+            .await;
 
         let state_audio = rig.state_rx.borrow().audio_sync.clone();
         assert!(state_audio.enabled);
@@ -1428,6 +1449,7 @@ mod tests {
         assert!(state_audio.bipolar);
         assert!(state_audio.reset_on_stop);
         assert_eq!(state_audio.offset_ms, -2.5);
+        assert_eq!(state_audio.level_db, -12);
 
         rig.hub.persister.shutdown().await;
         let (reloaded, existed) =
@@ -1438,6 +1460,7 @@ mod tests {
         assert!(reloaded.audio_sync.bipolar);
         assert!(reloaded.audio_sync.reset_on_stop);
         assert_eq!(reloaded.audio_sync.offset_ms, -2.5);
+        assert_eq!(reloaded.audio_sync.level_db, -12);
 
         rig.shutdown().await;
     }

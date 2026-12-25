@@ -113,13 +113,27 @@ pub const fn is_valid_audio_ppqn(ppqn: u8) -> bool {
     matches!(ppqn, 1 | 2 | 4 | 24)
 }
 
+/// Return whether `level_db` is a supported CV output level (`-40..=0` dB).
+#[must_use]
+pub const fn is_valid_audio_level_db(level_db: i8) -> bool {
+    level_db >= MIN_AUDIO_LEVEL_DB && level_db <= 0
+}
+
+/// `[audio_sync] card_match` value that picks the first known on-board output
+/// (UNO Q `ArduinoImolaHPH`, then the Raspberry Pi `Headphones` jack).
+pub const AUDIO_CARD_AUTO: &str = "auto";
+
+/// Quietest supported CV output level in dB (`level_db` range is `-40..=0`).
+pub const MIN_AUDIO_LEVEL_DB: i8 = -40;
+
 /// Optional ALSA audio CV clock + reset output parameters (`[audio_sync]` section).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioSyncConfig {
     /// Enable continuous stereo PCM CV clock/reset output (default `false`).
     pub enabled: bool,
-    /// ALSA card ID/name substring or exact match (default `"ArduinoImolaHPH"`).
+    /// ALSA card ID/name substring or exact match, or `"auto"` (default) for the
+    /// board's on-board output (UNO Q `ArduinoImolaHPH`, Raspberry Pi `Headphones`).
     pub card_match: String,
     /// Clock pulse division in pulses per quarter note (`1`, `2`, `4`, or `24`; default `4`).
     pub ppqn: u8,
@@ -133,19 +147,23 @@ pub struct AudioSyncConfig {
     pub offset_ms: f32,
     /// UNO Q `PM4125` headphone digital boost above `0 dB` (`0..=6` dB; default `6`).
     pub unoq_gain_db: u8,
+    /// Pulse level relative to full scale in dB (`-40..=0`; default `0`).
+    /// Keep `0` for clock inputs; lower it when listening on headphones.
+    pub level_db: i8,
 }
 
 impl Default for AudioSyncConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            card_match: "ArduinoImolaHPH".to_string(),
+            card_match: AUDIO_CARD_AUTO.to_string(),
             ppqn: 4,
             pulse_width_ms: 10,
             bipolar: false,
             reset_on_stop: false,
             offset_ms: 0.0,
             unoq_gain_db: 6,
+            level_db: 0,
         }
     }
 }
@@ -175,6 +193,12 @@ impl AudioSyncConfig {
             return Err(ConfigError::new(
                 "audio_sync.unoq_gain_db",
                 "must be within 0..=6 dB",
+            ));
+        }
+        if !is_valid_audio_level_db(self.level_db) {
+            return Err(ConfigError::new(
+                "audio_sync.level_db",
+                "must be within -40..=0 dB",
             ));
         }
         Ok(())

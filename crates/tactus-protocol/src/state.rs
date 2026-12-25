@@ -41,6 +41,8 @@ pub struct AudioSyncStatus {
     pub reset_on_stop: bool,
     /// Signed CV latency compensation in milliseconds (`-50.0..=50.0`).
     pub offset_ms: f32,
+    /// Pulse level relative to full scale in dB (`-40..=0`).
+    pub level_db: i8,
     /// Non-fatal status/error detail when `enabled == true` and `active == false`.
     pub error: Option<String>,
 }
@@ -50,13 +52,14 @@ impl Default for AudioSyncStatus {
         Self {
             enabled: false,
             active: false,
-            card_match: "ArduinoImolaHPH".to_string(),
+            card_match: crate::config::AUDIO_CARD_AUTO.to_string(),
             attached_card: None,
             ppqn: 4,
             pulse_width_ms: 10,
             bipolar: false,
             reset_on_stop: false,
             offset_ms: 0.0,
+            level_db: 0,
             error: None,
         }
     }

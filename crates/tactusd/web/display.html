@@ -120,6 +120,10 @@
             <div><div class="control-title">CV / Audio Sync</div><div id="cv-status-sub" class="control-sub">Disabled</div></div>
             <button id="cv-enable-toggle" type="button" class="switch" role="switch" aria-checked="false" aria-label="CV Audio Sync"><span class="switch-thumb"></span></button>
           </div>
+          <div id="cv-warning" class="d-warning hidden" role="status">
+            <div id="cv-warning-title" class="d-warning-title">No sound card found</div>
+            <div id="cv-warning-detail" class="d-warning-detail"></div>
+          </div>
           <div class="section-label">Clock PPQN</div>
           <div class="segmented segmented-4" role="group" aria-label="CV Clock PPQN">
             <button type="button" class="seg-btn" data-cv-ppqn="1">1</button>
@@ -152,6 +156,14 @@
               <button id="cv-offset-plus" type="button" class="btn btn-step btn-sm">+0.5</button>
             </div>
           </div>
+          <div class="section-label">Output Level <span id="cv-level-readout" class="mono-val">0 dB</span></div>
+          <div class="segmented segmented-4" role="group" aria-label="CV Output Level">
+            <button type="button" class="seg-btn" data-cv-level="0">0 dB</button>
+            <button type="button" class="seg-btn" data-cv-level="-6">-6</button>
+            <button type="button" class="seg-btn" data-cv-level="-12">-12</button>
+            <button type="button" class="seg-btn" data-cv-level="-20">-20</button>
+          </div>
+          <div class="control-sub">0 dB for clock inputs. Lower it for headphones.</div>
         </div>
       </section>
 
