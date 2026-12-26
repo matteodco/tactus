@@ -252,6 +252,8 @@ component OffsetBlock inherits VerticalLayout {
         Title { text: root.title; vertical-alignment: center; }
         Rectangle { }
         Text {
+            width: 84px;
+            horizontal-alignment: right;
             text: root.readout;
             color: Palette.teal;
             font-size: 14px;
@@ -709,6 +711,8 @@ export component MainWindow inherits Window {
         padding: 14px;
         spacing: 14px;
         VerticalLayout {
+            // Fixed column width: changing values never shift the layout.
+            width: 379px;
             alignment: start;
             spacing: 8px;
             SectionLabel { text: "DIRECTION"; }
@@ -742,6 +746,8 @@ export component MainWindow inherits Window {
             }
         }
         VerticalLayout {
+            // Fixed column width: changing values never shift the layout.
+            width: 379px;
             alignment: start;
             spacing: 10px;
             SwitchRow {
@@ -842,6 +848,8 @@ export component MainWindow inherits Window {
         padding: 14px;
         spacing: 14px;
         VerticalLayout {
+            // Fixed column width: changing values never shift the layout.
+            width: 379px;
             spacing: 8px;
             HorizontalLayout {
                 height: 24px;
@@ -866,6 +874,8 @@ export component MainWindow inherits Window {
             }
         }
         VerticalLayout {
+            // Fixed column width: changing values never shift the layout.
+            width: 379px;
             spacing: 8px;
             HorizontalLayout {
                 height: 24px;
@@ -898,6 +908,8 @@ export component MainWindow inherits Window {
         padding: 14px;
         spacing: 14px;
         VerticalLayout {
+            // Fixed column width: changing values never shift the layout.
+            width: 379px;
             alignment: start;
             spacing: 8px;
             SwitchRow {
@@ -938,6 +950,8 @@ export component MainWindow inherits Window {
             }
         }
         VerticalLayout {
+            // Fixed column width: changing values never shift the layout.
+            width: 379px;
             alignment: start;
             spacing: 8px;
             SwitchRow {
@@ -996,6 +1010,8 @@ export component MainWindow inherits Window {
             padding: 14px;
             spacing: 14px;
             VerticalLayout {
+                // Fixed column width: changing values never shift the layout.
+                width: 379px;
                 alignment: start;
                 spacing: 8px;
                 if root.has-backlight: HorizontalLayout {
@@ -1050,6 +1066,8 @@ export component MainWindow inherits Window {
                 if !root.has-backlight && !root.has-power: Sub { text: "System controls are unavailable on this board."; }
             }
             VerticalLayout {
+                // Fixed column width: changing values never shift the layout.
+                width: 379px;
                 alignment: start;
                 spacing: 10px;
                 if root.has-power: Title { text: "Power"; }
