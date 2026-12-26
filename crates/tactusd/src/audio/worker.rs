@@ -73,7 +73,10 @@ struct SharedAudioState {
     level_db: AtomicI16,
     amplitude: AtomicI16,
     shutdown: AtomicBool,
-    card_match: String,
+    /// Read by the worker only between streams, never inside the PCM loop.
+    card_match: Mutex<String>,
+    /// Set when `card_match` changes: the PCM loop closes the card and re-scans.
+    card_changed: AtomicBool,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     unoq_gain_db: u8,
     worker_state: Mutex<AudioWorkerState>,
@@ -93,7 +96,8 @@ impl SharedAudioState {
             level_db: AtomicI16::new(i16::from(cfg.level_db)),
             amplitude: AtomicI16::new(level_db_to_amplitude(cfg.level_db)),
             shutdown: AtomicBool::new(false),
-            card_match: cfg.card_match.clone(),
+            card_match: Mutex::new(cfg.card_match.clone()),
+            card_changed: AtomicBool::new(false),
             unoq_gain_db: cfg.unoq_gain_db,
             worker_state: Mutex::new(AudioWorkerState::default()),
             wake_cv: Condvar::new(),
@@ -174,6 +178,12 @@ impl AudioSyncController {
         self.shared
             .amplitude
             .store(level_db_to_amplitude(cfg.level_db), Ordering::Release);
+        if let Ok(mut current) = self.shared.card_match.lock() {
+            if *current != cfg.card_match {
+                current.clone_from(&cfg.card_match);
+                self.shared.card_changed.store(true, Ordering::Release);
+            }
+        }
         self.rt_enabled_flag.store(cfg.enabled, Ordering::Release);
         self.shared.enabled.store(cfg.enabled, Ordering::Release);
         self.shared.wake_cv.notify_all();
@@ -191,7 +201,12 @@ impl AudioSyncController {
         AudioSyncStatus {
             enabled: self.shared.enabled.load(Ordering::Acquire),
             active: ws.active,
-            card_match: self.shared.card_match.clone(),
+            card_match: self
+                .shared
+                .card_match
+                .lock()
+                .map(|guard| guard.clone())
+                .unwrap_or_default(),
             attached_card: ws.attached_card,
             ppqn: self.shared.ppqn.load(Ordering::Acquire),
             pulse_width_ms: self.shared.pulse_width_ms.load(Ordering::Acquire),
@@ -200,6 +215,7 @@ impl AudioSyncController {
             offset_ms: (self.shared.offset_tenths.load(Ordering::Acquire) as f32) / 10.0,
             level_db: i8::try_from(self.shared.level_db.load(Ordering::Acquire)).unwrap_or(0),
             error: ws.error,
+            cards: Vec::new(),
         }
     }
 
@@ -259,7 +275,13 @@ fn run_audio_worker(shared: Arc<SharedAudioState>, mut ev_rx: Consumer<AudioSync
 
         #[cfg(target_os = "linux")]
         {
-            let card_match = shared.card_match.as_str();
+            shared.card_changed.store(false, Ordering::Release);
+            let card_match = shared
+                .card_match
+                .lock()
+                .map(|guard| guard.clone())
+                .unwrap_or_default();
+            let card_match = card_match.as_str();
 
             let found = card_candidates(card_match)
                 .into_iter()
@@ -324,7 +346,9 @@ fn run_audio_worker(shared: Arc<SharedAudioState>, mut ev_rx: Consumer<AudioSync
             buf.fill(init_cfg.idle_level());
             let _ = pcm.write_interleaved(&buf);
 
-            while shared.enabled.load(Ordering::Acquire) && !shared.shutdown.load(Ordering::Acquire)
+            while shared.enabled.load(Ordering::Acquire)
+                && !shared.shutdown.load(Ordering::Acquire)
+                && !shared.card_changed.load(Ordering::Acquire)
             {
                 let cfg = shared.runtime_config(pcm.sample_rate);
                 while let Ok(ev) = ev_rx.pop() {

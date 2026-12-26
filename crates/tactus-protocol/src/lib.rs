@@ -15,12 +15,12 @@ pub mod telemetry;
 
 pub use command::{Direction, EngineCommand, RtCommand};
 pub use config::{
-    is_valid_audio_level_db, is_valid_audio_ppqn, normalize_output_matches, AudioSyncConfig,
-    CdjConfig, ConfigError, DisplayConfig, McuBridgeConfig, MidiConfig, SyncConfig, TactusConfig,
-    WebConfig, AUDIO_CARD_AUTO, MAX_CDJ_PLAYER, MAX_DISPLAY_DIM_AFTER_S, MAX_MIDI_OUTPUTS,
-    MIN_AUDIO_LEVEL_DB,
+    is_valid_audio_card_match, is_valid_audio_level_db, is_valid_audio_ppqn,
+    normalize_output_matches, AudioSyncConfig, CdjConfig, ConfigError, DisplayConfig,
+    McuBridgeConfig, MidiConfig, SyncConfig, TactusConfig, WebConfig, AUDIO_CARD_AUTO,
+    MAX_CDJ_PLAYER, MAX_DISPLAY_DIM_AFTER_S, MAX_MIDI_OUTPUTS, MIN_AUDIO_LEVEL_DB,
 };
-pub use state::{AppState, AudioSyncStatus, CdjPlayerInfo, CdjStatus, MidiPortInfo};
+pub use state::{AppState, AudioCardInfo, AudioSyncStatus, CdjPlayerInfo, CdjStatus, MidiPortInfo};
 pub use telemetry::{LockState, TelemetrySnapshot};
 
 #[cfg(test)]
@@ -513,6 +513,15 @@ level_db = -12
     }
 
     #[test]
+    fn audio_card_match_validation() {
+        assert!(crate::is_valid_audio_card_match("auto"));
+        assert!(crate::is_valid_audio_card_match("USB PnP Sound Device"));
+        assert!(!crate::is_valid_audio_card_match("  "));
+        assert!(!crate::is_valid_audio_card_match("bad\nname"));
+        assert!(!crate::is_valid_audio_card_match(&"x".repeat(65)));
+    }
+
+    #[test]
     fn audio_sync_commands_round_trip_and_reject_rt_conversion() {
         let cmds = [
             EngineCommand::SetAudioSyncEnabled(true),
@@ -521,6 +530,7 @@ level_db = -12
             EngineCommand::SetAudioSyncResetOnStop(true),
             EngineCommand::SetAudioSyncOffsetMs(-3.5),
             EngineCommand::SetAudioSyncLevelDb(-12),
+            EngineCommand::SetAudioSyncCard("Device".to_string()),
         ];
         for cmd in &cmds {
             assert_eq!(RtCommand::try_from(cmd), Err(()));

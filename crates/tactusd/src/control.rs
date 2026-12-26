@@ -13,9 +13,9 @@ use std::time::Duration;
 
 use rtrb::{Consumer, Producer};
 use tactus_protocol::{
-    is_valid_audio_level_db, is_valid_audio_ppqn, normalize_output_matches, AppState, CdjStatus,
-    EngineCommand, MidiPortInfo, RtCommand, TactusConfig, TelemetrySnapshot, MAX_CDJ_PLAYER,
-    MAX_DISPLAY_DIM_AFTER_S,
+    is_valid_audio_card_match, is_valid_audio_level_db, is_valid_audio_ppqn,
+    normalize_output_matches, AppState, CdjStatus, EngineCommand, MidiPortInfo, RtCommand,
+    TactusConfig, TelemetrySnapshot, MAX_CDJ_PLAYER, MAX_DISPLAY_DIM_AFTER_S,
 };
 use tactus_sync_core::{MAX_VALID_BPM, MIN_VALID_BPM};
 use tokio::sync::{mpsc, watch};
@@ -93,6 +93,8 @@ struct StateHub {
     last_logged_snap: Option<TelemetrySnapshot>,
     last_ports: Vec<MidiPortInfo>,
     ports_logged_once: bool,
+    /// Playback sound cards, refreshed with the MIDI port scan (hotplug or every 5 s).
+    audio_cards: Vec<tactus_protocol::AudioCardInfo>,
 }
 
 impl StateHub {
@@ -131,7 +133,8 @@ impl StateHub {
     }
 
     fn publish_audio_state(&self) {
-        let next = self.audio_ctrl.status();
+        let mut next = self.audio_ctrl.status();
+        next.cards.clone_from(&self.audio_cards);
         self.state_tx.send_if_modified(|state| {
             if state.audio_sync != next {
                 state.audio_sync = next;
@@ -203,6 +206,11 @@ impl StateHub {
     }
 
     async fn reconcile_midi(&mut self) {
+        let cards = crate::audio::list_cv_cards();
+        if cards != self.audio_cards {
+            self.audio_cards = cards;
+            self.publish_audio_state();
+        }
         let _ = self.drain_rt_returns();
         let backend = Arc::clone(&self.backend);
         let ports = match tokio::task::spawn_blocking(move || backend.enumerate_ports()).await {
@@ -457,6 +465,18 @@ impl StateHub {
                     return;
                 }
                 self.config.audio_sync.level_db = level_db;
+                self.audio_ctrl.apply_config(&self.config.audio_sync);
+                self.publish_audio_state();
+                self.persister.schedule_save(self.config.clone());
+            }
+            EngineCommand::SetAudioSyncCard(card_match) => {
+                let card_match = card_match.trim();
+                if !is_valid_audio_card_match(card_match) {
+                    log_warn!("ignoring invalid SetAudioSyncCard({card_match:?})");
+                    return;
+                }
+                log_info!("audio CV sync output card set to {card_match:?}");
+                self.config.audio_sync.card_match = card_match.to_string();
                 self.audio_ctrl.apply_config(&self.config.audio_sync);
                 self.publish_audio_state();
                 self.persister.schedule_save(self.config.clone());
@@ -730,6 +750,7 @@ pub async fn run_control_plane(args: ControlPlaneArgs) {
         last_logged_snap: None,
         last_ports: Vec::new(),
         ports_logged_once: false,
+        audio_cards: Vec::new(),
     };
 
     hub.reconcile_midi().await;
@@ -1149,6 +1170,7 @@ mod tests {
                 last_logged_snap: None,
                 last_ports: Vec::new(),
                 ports_logged_once: false,
+                audio_cards: Vec::new(),
             };
 
             Self {
@@ -1473,9 +1495,13 @@ mod tests {
         rig.hub
             .handle_command(EngineCommand::SetAudioSyncLevelDb(-41))
             .await;
+        rig.hub
+            .handle_command(EngineCommand::SetAudioSyncCard(" ".to_string()))
+            .await;
         assert_eq!(rig.hub.config.audio_sync.ppqn, 4);
         assert_eq!(rig.hub.config.audio_sync.offset_ms, 0.0);
         assert_eq!(rig.hub.config.audio_sync.level_db, 0);
+        assert_eq!(rig.hub.config.audio_sync.card_match, "auto");
 
         // Valid updates must update runtime config, published AppState, and config.toml.
         rig.hub
@@ -1496,6 +1522,9 @@ mod tests {
         rig.hub
             .handle_command(EngineCommand::SetAudioSyncLevelDb(-12))
             .await;
+        rig.hub
+            .handle_command(EngineCommand::SetAudioSyncCard(" Device ".to_string()))
+            .await;
 
         let state_audio = rig.state_rx.borrow().audio_sync.clone();
         assert!(state_audio.enabled);
@@ -1504,6 +1533,7 @@ mod tests {
         assert!(state_audio.reset_on_stop);
         assert_eq!(state_audio.offset_ms, -2.5);
         assert_eq!(state_audio.level_db, -12);
+        assert_eq!(state_audio.card_match, "Device");
 
         rig.hub.persister.shutdown().await;
         let (reloaded, existed) =
@@ -1515,6 +1545,7 @@ mod tests {
         assert!(reloaded.audio_sync.reset_on_stop);
         assert_eq!(reloaded.audio_sync.offset_ms, -2.5);
         assert_eq!(reloaded.audio_sync.level_db, -12);
+        assert_eq!(reloaded.audio_sync.card_match, "Device");
 
         rig.shutdown().await;
     }

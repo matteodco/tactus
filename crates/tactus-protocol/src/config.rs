@@ -180,6 +180,16 @@ pub const fn is_valid_audio_level_db(level_db: i8) -> bool {
 /// (UNO Q `ArduinoImolaHPH`, then the Raspberry Pi `Headphones` jack).
 pub const AUDIO_CARD_AUTO: &str = "auto";
 
+/// Whether `card_match` is a usable `[audio_sync] card_match` value: non-empty,
+/// at most 64 printable ASCII characters (ALSA card IDs are short ASCII names).
+#[must_use]
+pub fn is_valid_audio_card_match(card_match: &str) -> bool {
+    let trimmed = card_match.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 64
+        && trimmed.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+}
+
 /// Quietest supported CV output level in dB (`level_db` range is `-40..=0`).
 pub const MIN_AUDIO_LEVEL_DB: i8 = -40;
 

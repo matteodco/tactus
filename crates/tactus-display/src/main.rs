@@ -55,6 +55,60 @@ struct CdjRow {
     followed: bool,
 }
 
+/// One "Output Device" button on the CV tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CvCard {
+    label: String,
+    value: String,
+    active: bool,
+}
+
+/// At most this many buttons fit the CV tab's Output Device row ("Auto" included).
+const MAX_CV_CARDS: usize = 5;
+
+/// "Auto", then each playback card present, then the configured card when it is
+/// unplugged (so the choice stays visible while the warning says it is missing).
+fn cv_card_choices(cv: &tactus_protocol::AudioSyncStatus) -> Vec<CvCard> {
+    let wanted = cv.card_match.trim();
+    let auto = wanted.eq_ignore_ascii_case(tactus_protocol::AUDIO_CARD_AUTO);
+    let mut out = vec![CvCard {
+        label: "Auto".into(),
+        value: tactus_protocol::AUDIO_CARD_AUTO.into(),
+        active: auto,
+    }];
+    for card in &cv.cards {
+        out.push(CvCard {
+            label: short_label(&card.id),
+            value: card.id.clone(),
+            active: !auto && card.id.eq_ignore_ascii_case(wanted),
+        });
+    }
+    if !auto && !out.iter().any(|c| c.active) {
+        out.push(CvCard {
+            label: short_label(wanted),
+            value: wanted.to_string(),
+            active: true,
+        });
+    }
+    if out.len() > MAX_CV_CARDS {
+        // Keep the active choice on screen.
+        let active = out.iter().position(|c| c.active).unwrap_or(0);
+        if active >= MAX_CV_CARDS {
+            out.swap(active, MAX_CV_CARDS - 1);
+        }
+        out.truncate(MAX_CV_CARDS);
+    }
+    out
+}
+
+fn short_label(id: &str) -> String {
+    if id.chars().count() > 10 {
+        format!("{}…", id.chars().take(9).collect::<String>())
+    } else {
+        id.to_string()
+    }
+}
+
 /// UI-thread state.
 #[derive(Default)]
 struct App {
@@ -66,6 +120,7 @@ struct App {
     input_rows: Vec<ports::Row>,
     output_rows: Vec<ports::Row>,
     cdj_rows: Vec<CdjRow>,
+    cv_cards: Vec<CvCard>,
     offset_drag: Option<Instant>,
     cv_offset_drag: Option<Instant>,
     last_offset_send: Option<Instant>,
@@ -315,8 +370,7 @@ fn apply_state(ui: &MainWindow, state: AppState, received: Instant) {
         if let Some(looked) = looked {
             ui.set_cv_warning_title("No sound card found".into());
             ui.set_cv_warning_detail(
-                format!("Looked for {looked}. Plug in the card, or set card_match in config.toml.")
-                    .into(),
+                format!("Looked for {looked}. Plug it in, or pick another Output Device.").into(),
             );
         } else {
             ui.set_cv_warning_title("CV output stopped".into());
@@ -327,6 +381,7 @@ fn apply_state(ui: &MainWindow, state: AppState, received: Instant) {
     ui.set_cv_bipolar(cv.bipolar);
     ui.set_cv_reset_on_stop(cv.reset_on_stop);
     ui.set_cv_level_db(i32::from(cv.level_db));
+    let cv_cards = cv_card_choices(cv);
 
     // MIDI.
     let (text, kind) = ports::input_status(&state);
@@ -446,6 +501,18 @@ fn apply_state(ui: &MainWindow, state: AppState, received: Instant) {
                 .collect();
             ui.set_cdj_players(ModelRc::new(VecModel::from(items)));
             app.cdj_rows = cdj_rows;
+        }
+        if cv_cards != app.cv_cards {
+            let items: Vec<CvCardItem> = cv_cards
+                .iter()
+                .map(|c| CvCardItem {
+                    label: c.label.as_str().into(),
+                    value: c.value.as_str().into(),
+                    active: c.active,
+                })
+                .collect();
+            ui.set_cv_cards(ModelRc::new(VecModel::from(items)));
+            app.cv_cards = cv_cards;
         }
         if dim_after != app.dim_after_s {
             app.dim_after_s = dim_after;
@@ -744,6 +811,10 @@ fn wire_cv(ui: &MainWindow, ctx: &Ctx) {
     let c = ctx.clone();
     ui.on_set_cv_bipolar(move |b| c.send(&EngineCommand::SetAudioSyncBipolar(b)));
     let c = ctx.clone();
+    ui.on_set_cv_card(move |card| {
+        c.send(&EngineCommand::SetAudioSyncCard(card.to_string()));
+    });
+    let c = ctx.clone();
     ui.on_set_cv_level(move |db| {
         if let Ok(db) = i8::try_from(db) {
             c.send(&EngineCommand::SetAudioSyncLevelDb(db));
@@ -1013,4 +1084,41 @@ fn wire_system(ui: &MainWindow, ctx: &Ctx) {
     });
     let c = ctx.clone();
     ui.on_power(move |action| power(&c, action.as_str()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tactus_protocol::{AudioCardInfo, AudioSyncStatus};
+
+    fn status(card_match: &str, ids: &[&str]) -> AudioSyncStatus {
+        AudioSyncStatus {
+            card_match: card_match.into(),
+            cards: ids
+                .iter()
+                .map(|id| AudioCardInfo {
+                    id: (*id).into(),
+                    name: String::new(),
+                })
+                .collect(),
+            ..AudioSyncStatus::default()
+        }
+    }
+
+    #[test]
+    fn cv_cards_mark_the_configured_choice() {
+        let c = cv_card_choices(&status("auto", &["Headphones", "Device"]));
+        assert_eq!(c.len(), 3);
+        assert!(c[0].active && !c[1].active && !c[2].active);
+        let c = cv_card_choices(&status("device", &["Headphones", "Device"]));
+        assert!(!c[0].active && c[2].active);
+        // An unplugged choice stays visible and selected.
+        let c = cv_card_choices(&status("Device", &["Headphones"]));
+        assert_eq!(c.len(), 3);
+        assert!(c[2].active && c[2].value == "Device");
+        // Too many cards: the active one is kept within the row.
+        let c = cv_card_choices(&status("F", &["A", "B", "C", "D", "E", "F"]));
+        assert_eq!(c.len(), MAX_CV_CARDS);
+        assert!(c[MAX_CV_CARDS - 1].active);
+    }
 }

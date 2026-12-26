@@ -81,6 +81,7 @@
     cvLevelReadout: $("cv-level-readout"),
     cvPpqnButtons: all("[data-cv-ppqn]"),
     cvBipolarButtons: all("[data-cv-bipolar]"),
+    cvCards: $("cv-cards"),
     cvResetStopToggle: $("cv-reset-stop-toggle"),
     cvOffsetReadout: $("cv-offset-readout"),
     cvOffsetReset: $("cv-offset-reset"),
@@ -955,7 +956,7 @@
       const looked = /^Sound card not found \(looked for (.*)\)$/.exec(detail);
       setText(els.cvWarningTitle, looked ? "No sound card found" : "CV output stopped");
       setText(els.cvWarningDetail, looked
-        ? `Looked for ${looked[1]}. Plug in the card, or set card_match in config.toml.`
+        ? `Looked for ${looked[1]}. Plug it in, or pick another Output Device.`
         : detail);
     }
     const levelDb = Number(cv.level_db) || 0;
@@ -971,6 +972,48 @@
     }
     setSwitch(els.cvResetStopToggle, cv.reset_on_stop);
     cvOffsetCtl.sync(cv.offset_ms || 0);
+    renderCvCards(cv);
+  }
+
+  // Output Device buttons: "Auto", each playback card present, then the
+  // configured card when it is unplugged (so the choice stays visible).
+  const MAX_CV_CARDS = 5;
+  let lastCvCardsKey = "";
+  function cvCardChoices(cv) {
+    const wanted = String(cv.card_match || "auto").trim();
+    const auto = wanted.toLowerCase() === "auto";
+    const out = [{ label: "Auto", value: "auto", active: auto }];
+    for (const card of Array.isArray(cv.cards) ? cv.cards : []) {
+      const id = String(card.id || "");
+      out.push({ label: id, value: id, active: !auto && id.toLowerCase() === wanted.toLowerCase() });
+    }
+    if (!auto && !out.some((c) => c.active)) {
+      out.push({ label: wanted, value: wanted, active: true });
+    }
+    if (out.length > MAX_CV_CARDS) {
+      const active = Math.max(0, out.findIndex((c) => c.active));
+      if (active >= MAX_CV_CARDS) {
+        [out[active], out[MAX_CV_CARDS - 1]] = [out[MAX_CV_CARDS - 1], out[active]];
+      }
+      out.length = MAX_CV_CARDS;
+    }
+    return out;
+  }
+  function renderCvCards(cv) {
+    const choices = cvCardChoices(cv);
+    const key = JSON.stringify(choices);
+    if (key === lastCvCardsKey) return;
+    lastCvCardsKey = key;
+    els.cvCards.style.gridTemplateColumns = `repeat(${choices.length}, 1fr)`;
+    els.cvCards.replaceChildren(...choices.map((c) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = c.active ? "seg-btn active" : "seg-btn";
+      btn.dataset.cvCard = c.value;
+      btn.textContent = c.label;
+      btn.title = c.label;
+      return btn;
+    }));
   }
 
   function bindOffsetControl({ slider, readout, reset, minus, plus, send }) {
@@ -1365,6 +1408,10 @@
   for (const btn of els.cvPpqnButtons) {
     btn.addEventListener("click", () => sendCommand({ set_audio_sync_ppqn: Number(btn.dataset.cvPpqn) }));
   }
+  els.cvCards.addEventListener("click", (event) => {
+    const btn = event.target.closest("[data-cv-card]");
+    if (btn) sendCommand({ set_audio_sync_card: btn.dataset.cvCard });
+  });
   for (const btn of els.cvBipolarButtons) {
     btn.addEventListener("click", () =>
       sendCommand({ set_audio_sync_bipolar: btn.dataset.cvBipolar === "true" })

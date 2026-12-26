@@ -20,6 +20,12 @@ export global Activity {
     callback touched();
 }
 
+export struct CvCardItem {
+    label: string,
+    value: string,
+    active: bool,
+}
+
 export struct CdjItem {
     number: string,
     bpm: string,
@@ -479,6 +485,7 @@ export component MainWindow inherits Window {
     in property <float> cv-offset-ms;
     in property <string> cv-offset-text: "+0.0 ms";
     in property <int> cv-level-db;
+    in property <[CvCardItem]> cv-cards;
 
     // System tab.
     in property <bool> has-backlight;
@@ -520,6 +527,7 @@ export component MainWindow inherits Window {
     callback cv-offset-step(float);
     callback cv-offset-reset();
     callback set-cv-level(int);
+    callback set-cv-card(string);
     callback brightness-moved(float);
     callback brightness-released(float);
     callback set-dim-after(int);
@@ -947,6 +955,17 @@ export component MainWindow inherits Window {
                 height: 44px;
                 Btn { text: "Unipolar"; font-size: 15px; active: !root.cv-bipolar; clicked => { root.set-cv-bipolar(false); } }
                 Btn { text: "Bipolar"; font-size: 15px; active: root.cv-bipolar; clicked => { root.set-cv-bipolar(true); } }
+            }
+            SectionLabel { text: "OUTPUT DEVICE"; }
+            HorizontalLayout {
+                spacing: 8px;
+                height: 44px;
+                for c in root.cv-cards: Btn {
+                    text: c.label;
+                    font-size: 13px;
+                    active: c.active;
+                    clicked => { root.set-cv-card(c.value); }
+                }
             }
         }
         VerticalLayout {

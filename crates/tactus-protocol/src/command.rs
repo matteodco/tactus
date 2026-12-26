@@ -59,6 +59,9 @@ pub enum EngineCommand {
     SetAudioSyncOffsetMs(f32),
     /// Set audio CV pulse level relative to full scale in dB (`-40..=0`).
     SetAudioSyncLevelDb(i8),
+    /// Select the CV output sound card: an ALSA card ID (as listed in
+    /// `AudioSyncStatus::cards`) or `"auto"` for the board's on-board output.
+    SetAudioSyncCard(String),
     /// Select which Pro DJ Link player to follow in `CdjToLink` (`0` = tempo master, `1..=6`).
     SetCdjFollowPlayer(u8),
     /// Dim the local display after this many idle seconds (`0` = never, max
@@ -126,7 +129,8 @@ impl TryFrom<&EngineCommand> for RtCommand {
             | EngineCommand::SetAudioSyncBipolar(_)
             | EngineCommand::SetAudioSyncResetOnStop(_)
             | EngineCommand::SetAudioSyncOffsetMs(_)
-            | EngineCommand::SetAudioSyncLevelDb(_) => Err(()),
+            | EngineCommand::SetAudioSyncLevelDb(_)
+            | EngineCommand::SetAudioSyncCard(_) => Err(()),
             // Pro DJ Link follow selection is handled by the async Pro DJ Link task.
             EngineCommand::SetCdjFollowPlayer(_) | EngineCommand::SetDisplayDimAfter(_) => Err(()),
         }

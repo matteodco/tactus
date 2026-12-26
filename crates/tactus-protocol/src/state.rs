@@ -45,6 +45,18 @@ pub struct AudioSyncStatus {
     pub level_db: i8,
     /// Non-fatal status/error detail when `enabled == true` and `active == false`.
     pub error: Option<String>,
+    /// Playback sound cards present now, offered as CV output choices.
+    pub cards: Vec<AudioCardInfo>,
+}
+
+/// A playback-capable ALSA sound card that can carry the CV output.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioCardInfo {
+    /// ALSA card ID (e.g. `"Headphones"`, `"Device"`); the value to put in `card_match`.
+    pub id: String,
+    /// ALSA card name (e.g. `"USB PnP Sound Device"`).
+    pub name: String,
 }
 
 impl Default for AudioSyncStatus {
@@ -61,6 +73,7 @@ impl Default for AudioSyncStatus {
             offset_ms: 0.0,
             level_db: 0,
             error: None,
+            cards: Vec::new(),
         }
     }
 }

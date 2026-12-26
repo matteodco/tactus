@@ -337,10 +337,10 @@ fn ioctl_ret(fd: RawFd, req: u32, arg: *mut libc::c_void) -> io::Result<()> {
     }
 }
 
-/// Scan `/dev/snd/controlC0..31` for a playback-capable ALSA card matching `card_match`.
+/// Scan `/dev/snd/controlC0..31` for playback-capable ALSA cards, with their long names.
 #[cfg(target_os = "linux")]
-pub fn find_pcm_card(card_match: &str) -> io::Result<Option<AudioCardMatch>> {
-    let needle = card_match.trim().to_ascii_lowercase();
+fn scan_pcm_cards() -> Vec<(AudioCardMatch, String)> {
+    let mut cards = Vec::new();
     for card_index in 0..32u32 {
         let ctl_path = format!("/dev/snd/controlC{card_index}");
         let Ok(ctl_file) = File::open(&ctl_path) else {
@@ -363,20 +363,52 @@ pub fn find_pcm_card(card_match: &str) -> io::Result<Option<AudioCardMatch>> {
         let card_id = cstr_bytes_to_string(&info.id);
         let card_name = cstr_bytes_to_string(&info.name);
         let longname = cstr_bytes_to_string(&info.longname);
-        let matches = needle.is_empty()
-            || card_id.eq_ignore_ascii_case(card_match.trim())
-            || card_id.to_ascii_lowercase().contains(&needle)
-            || card_name.to_ascii_lowercase().contains(&needle)
-            || longname.to_ascii_lowercase().contains(&needle);
-        if matches {
-            return Ok(Some(AudioCardMatch {
+        cards.push((
+            AudioCardMatch {
                 card_index,
                 card_id,
                 card_name,
-            }));
-        }
+            },
+            longname,
+        ));
     }
-    Ok(None)
+    cards
+}
+
+/// Playback cards that can carry the CV output, in card order. HDMI outputs are
+/// left out: they only take IEC958 frames, never plain PCM pulses.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn list_pcm_cards() -> Vec<AudioCardMatch> {
+    scan_pcm_cards()
+        .into_iter()
+        .map(|(card, _)| card)
+        .filter(|card| !card.card_id.to_ascii_lowercase().contains("hdmi"))
+        .collect()
+}
+
+/// Find the playback-capable ALSA card matching `card_match`: an exact card ID
+/// first, then a case-insensitive substring of the ID, name or long name.
+#[cfg(target_os = "linux")]
+pub fn find_pcm_card(card_match: &str) -> io::Result<Option<AudioCardMatch>> {
+    let wanted = card_match.trim();
+    let needle = wanted.to_ascii_lowercase();
+    let cards = scan_pcm_cards();
+    if let Some((card, _)) = cards
+        .iter()
+        .find(|(card, _)| card.card_id.eq_ignore_ascii_case(wanted))
+    {
+        return Ok(Some(card.clone()));
+    }
+    Ok(cards
+        .into_iter()
+        .find(|(card, longname)| {
+            needle.is_empty()
+                || card.card_id.to_ascii_lowercase().contains(&needle)
+                || card.card_name.to_ascii_lowercase().contains(&needle)
+                || longname.to_ascii_lowercase().contains(&needle)
+        })
+        .map(|(card, _)| card))
 }
 
 #[cfg(target_os = "linux")]
