@@ -44,6 +44,17 @@ const KIND_WARN: i32 = 2;
 const KIND_BAD: i32 = 3;
 const KIND_TEAL: i32 = 4;
 
+/// One Pro DJ Link device as the CDJ list shows it.
+#[derive(Debug, Clone, PartialEq)]
+struct CdjRow {
+    number: String,
+    bpm: String,
+    info: String,
+    master: bool,
+    playing: bool,
+    followed: bool,
+}
+
 /// UI-thread state.
 #[derive(Default)]
 struct App {
@@ -54,6 +65,7 @@ struct App {
     output_actions: Vec<ports::Action>,
     input_rows: Vec<ports::Row>,
     output_rows: Vec<ports::Row>,
+    cdj_rows: Vec<CdjRow>,
     offset_drag: Option<Instant>,
     cv_offset_drag: Option<Instant>,
     last_offset_send: Option<Instant>,
@@ -187,12 +199,20 @@ fn snap_half(v: f32) -> f32 {
 fn apply_state(ui: &MainWindow, state: AppState, received: Instant) {
     let t = state.telemetry;
     let link_to_midi = t.direction == Direction::LinkToMidi;
+    let is_cdj = t.direction == Direction::CdjToLink;
     ui.set_conn_state(1);
     ui.set_link_to_midi(link_to_midi);
+    ui.set_direction(match t.direction {
+        Direction::LinkToMidi => 0,
+        Direction::MidiToLink => 1,
+        Direction::CdjToLink => 2,
+    });
     ui.set_playing(t.is_playing);
     ui.set_peers(i32::try_from(t.link_peers).unwrap_or(i32::MAX));
     let (lock, kind) = match (link_to_midi, t.lock_state) {
         (true, _) => ("LINK CLOCK", KIND_TEAL),
+        (false, LockState::Locked) if is_cdj => ("CDJ LOCKED", KIND_LIVE),
+        (false, _) if is_cdj => ("NO BEATS", KIND_NEUTRAL),
         (false, LockState::Locked) => ("LOCKED", KIND_LIVE),
         (false, LockState::Acquiring) => ("ACQUIRING", KIND_WARN),
         (false, LockState::Unlocked) => ("UNLOCKED", KIND_NEUTRAL),
@@ -203,8 +223,37 @@ fn apply_state(ui: &MainWindow, state: AppState, received: Instant) {
     // Play.
     ui.set_bpm_text(format!("{:.1}", t.bpm_link).into());
     let opt = |v: Option<f64>| v.map_or_else(|| "--.--".to_string(), |v| format!("{v:.2}"));
-    ui.set_diag_long(opt(t.bpm_midi_long).into());
-    ui.set_diag_fast(opt(t.bpm_midi_fast).into());
+    if is_cdj {
+        let followed = state
+            .cdj
+            .players
+            .iter()
+            .find(|p| Some(p.number) == state.cdj.followed);
+        ui.set_diag_label_1("DECK".into());
+        ui.set_diag_label_2("PITCH".into());
+        ui.set_diag_long(
+            followed
+                .map_or_else(
+                    || "--".to_string(),
+                    |p| format!("{}{}", p.number, if p.master { " · M" } else { "" }),
+                )
+                .into(),
+        );
+        ui.set_diag_fast(
+            followed
+                .and_then(|p| p.pitch_pct)
+                .map_or_else(
+                    || "--".to_string(),
+                    |v| format!("{}{v:.2}%", if v > 0.0 { "+" } else { "" }),
+                )
+                .into(),
+        );
+    } else {
+        ui.set_diag_label_1("MIDI 10S".into());
+        ui.set_diag_label_2("FAST 1.5S".into());
+        ui.set_diag_long(opt(t.bpm_midi_long).into());
+        ui.set_diag_fast(opt(t.bpm_midi_fast).into());
+    }
     ui.set_diag_phase(signed_ms(t.phase_error_ms).into());
 
     // Sync.
@@ -261,6 +310,66 @@ fn apply_state(ui: &MainWindow, state: AppState, received: Instant) {
     let (in_rows, in_actions): (Vec<_>, Vec<_>) = ports::input_rows(&state).into_iter().unzip();
     let (out_rows, out_actions): (Vec<_>, Vec<_>) = ports::output_rows(&state).into_iter().unzip();
 
+    // CDJ.
+    let cdj = &state.cdj;
+    ui.set_cdj_follow(i32::from(cdj.follow_player));
+    let players: Vec<_> = cdj
+        .players
+        .iter()
+        .filter(|p| p.number != cdj.device_number || p.ip.is_none())
+        .collect();
+    let (cdj_text, cdj_kind) = if let Some(err) = &cdj.error {
+        (err.clone(), 2)
+    } else if !cdj.enabled {
+        ("Disabled in config".to_string(), 0)
+    } else if !cdj.listening {
+        ("Not listening".to_string(), 0)
+    } else {
+        let place = cdj.interface_ip.as_ref().map_or_else(
+            || cdj.interface.clone(),
+            |ip| format!("{} {ip}", cdj.interface),
+        );
+        let vcdj = if cdj.virtual_cdj_active {
+            format!(" · as #{}", cdj.device_number)
+        } else {
+            String::new()
+        };
+        let n = players.len();
+        (
+            format!(
+                "{n} device{} · {place}{vcdj}",
+                if n == 1 { "" } else { "s" }
+            ),
+            if n > 0 { 1 } else { 2 },
+        )
+    };
+    ui.set_cdj_status(cdj_text.into());
+    ui.set_cdj_status_kind(cdj_kind);
+    let cdj_rows: Vec<CdjRow> = players
+        .iter()
+        .map(|p| CdjRow {
+            number: if p.number == 33 {
+                "MX".into()
+            } else {
+                p.number.to_string()
+            },
+            bpm: p
+                .bpm
+                .map_or_else(|| "-- BPM".to_string(), |b| format!("{b:.2} BPM")),
+            info: format!(
+                "{}{}",
+                if p.name.is_empty() { "Device" } else { &p.name },
+                p.pitch_pct.map_or_else(String::new, |v| format!(
+                    " · {}{v:.2}%",
+                    if v > 0.0 { "+" } else { "" }
+                ))
+            ),
+            master: p.master,
+            playing: p.playing,
+            followed: Some(p.number) == cdj.followed,
+        })
+        .collect();
+
     let dim_after = state.display_dim_after_s;
     ui.set_dim_after(i32::try_from(dim_after).unwrap_or(i32::MAX));
 
@@ -294,6 +403,21 @@ fn apply_state(ui: &MainWindow, state: AppState, received: Instant) {
             app.output_rows = out_rows;
         }
         app.output_actions = out_actions;
+        if cdj_rows != app.cdj_rows {
+            let items: Vec<CdjItem> = cdj_rows
+                .iter()
+                .map(|r| CdjItem {
+                    number: r.number.as_str().into(),
+                    bpm: r.bpm.as_str().into(),
+                    info: r.info.as_str().into(),
+                    master: r.master,
+                    playing: r.playing,
+                    followed: r.followed,
+                })
+                .collect();
+            ui.set_cdj_players(ModelRc::new(VecModel::from(items)));
+            app.cdj_rows = cdj_rows;
+        }
         if dim_after != app.dim_after_s {
             app.dim_after_s = dim_after;
             restart_idle_timer(app);
@@ -472,12 +596,18 @@ fn current_offset(ctx: &Ctx, cv: bool) -> f32 {
 
 fn wire_sync(ui: &MainWindow, ctx: &Ctx) {
     let c = ctx.clone();
-    ui.on_set_direction(move |link_to_midi| {
-        c.send(&EngineCommand::SetDirection(if link_to_midi {
-            Direction::LinkToMidi
-        } else {
-            Direction::MidiToLink
+    ui.on_set_direction(move |d| {
+        c.send(&EngineCommand::SetDirection(match d {
+            1 => Direction::MidiToLink,
+            2 => Direction::CdjToLink,
+            _ => Direction::LinkToMidi,
         }));
+    });
+    let c = ctx.clone();
+    ui.on_set_cdj_follow(move |n| {
+        if let Ok(n) = u8::try_from(n) {
+            c.send(&EngineCommand::SetCdjFollowPlayer(n));
+        }
     });
     let c = ctx.clone();
     ui.on_set_quantum(move |q| c.send(&EngineCommand::SetQuantum(f64::from(q))));

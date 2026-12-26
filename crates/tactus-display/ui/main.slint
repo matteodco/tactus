@@ -20,6 +20,15 @@ export global Activity {
     callback touched();
 }
 
+export struct CdjItem {
+    number: string,
+    bpm: string,
+    info: string,
+    master: bool,
+    playing: bool,
+    followed: bool,
+}
+
 export struct PortItem {
     title: string,
     sub: string,
@@ -411,6 +420,8 @@ export component MainWindow inherits Window {
     // Connection and header.
     in property <int> conn-state; // 0 reconnecting, 1 live
     in property <bool> link-to-midi: true;
+    // 0 Link → MIDI, 1 MIDI → Link, 2 CDJ → Link
+    in property <int> direction;
     in property <bool> playing;
     in property <string> lock-text: "LINK CLOCK";
     in property <int> lock-kind: 4;
@@ -423,6 +434,8 @@ export component MainWindow inherits Window {
 
     // Play tab.
     in property <string> bpm-text: "--.-";
+    in property <string> diag-label-1: "MIDI 10S";
+    in property <string> diag-label-2: "FAST 1.5S";
     in property <string> diag-long: "--.--";
     in property <string> diag-fast: "--.--";
     in property <string> diag-phase: "0.0 ms";
@@ -436,6 +449,10 @@ export component MainWindow inherits Window {
     in property <bool> start-stop-sync;
     in property <bool> clock-thru;
     in property <bool> round-bpm;
+    in property <int> cdj-follow;
+    in property <string> cdj-status: "Not listening";
+    in property <int> cdj-status-kind;
+    in property <[CdjItem]> cdj-players;
     in property <float> offset-ms;
     in property <string> offset-text: "+0.0 ms";
 
@@ -479,7 +496,8 @@ export component MainWindow inherits Window {
     callback nudge(float);
     callback toggle-play();
     callback resync();
-    callback set-direction(bool); // true = link_to_midi
+    callback set-direction(int); // 0 link_to_midi, 1 midi_to_link, 2 cdj_to_link
+    callback set-cdj-follow(int);
     callback set-quantum(int);
     callback toggle-start-stop();
     callback toggle-clock-thru();
@@ -541,7 +559,7 @@ export component MainWindow inherits Window {
                 if root.low-power: Pill { text: "LOW POWER"; kind: 3; }
                 if root.health-text != "": Pill { text: root.health-text; kind: root.health-kind; }
                 if root.ap-text != "": Pill { text: root.ap-text; kind: root.ap-kind; }
-                Pill { text: root.link-to-midi ? "LINK → MIDI" : "MIDI → LINK"; }
+                Pill { text: root.direction == 0 ? "LINK → MIDI" : root.direction == 2 ? "CDJ → LINK" : "MIDI → LINK"; }
                 Pill { text: root.playing ? "PLAYING" : "STOPPED"; kind: root.playing ? 1 : 0; }
                 Pill { text: root.lock-text; kind: root.lock-kind; }
                 Pill { text: root.peers + " LINK"; kind: root.peers > 0 ? 4 : 0; }
@@ -589,10 +607,13 @@ export component MainWindow inherits Window {
             height: 52px;
             spacing: 10px;
             for cell in [
-                { label: "MIDI 10S", value: root.diag-long },
-                { label: "FAST 1.5S", value: root.diag-fast },
+                { label: root.diag-label-1, value: root.diag-long },
+                { label: root.diag-label-2, value: root.diag-fast },
                 { label: "PHASE ERR", value: root.diag-phase },
             ]: Rectangle {
+                min-width: 0px;
+                preferred-width: 10px;
+                horizontal-stretch: 1;
                 border-radius: 10px;
                 background: Palette.card;
                 border-width: 1px;
@@ -694,8 +715,9 @@ export component MainWindow inherits Window {
             HorizontalLayout {
                 spacing: 8px;
                 height: 44px;
-                Btn { text: "Link → MIDI"; font-size: 15px; active: root.link-to-midi; clicked => { root.set-direction(true); } }
-                Btn { text: "MIDI → Link"; font-size: 15px; active: !root.link-to-midi; clicked => { root.set-direction(false); } }
+                Btn { text: "Link → MIDI"; font-size: 14px; active: root.direction == 0; clicked => { root.set-direction(0); } }
+                Btn { text: "MIDI → Link"; font-size: 14px; active: root.direction == 1; clicked => { root.set-direction(1); } }
+                Btn { text: "CDJ → Link"; font-size: 14px; active: root.direction == 2; clicked => { root.set-direction(2); } }
             }
             SectionLabel { text: "BAR QUANTUM"; }
             HorizontalLayout {
@@ -728,17 +750,85 @@ export component MainWindow inherits Window {
                 on: root.start-stop-sync;
                 toggled => { root.toggle-start-stop(); }
             }
-            if !root.link-to-midi: SwitchRow {
+            if root.direction == 1: SwitchRow {
                 title: "MIDI Clock Thru";
                 sub: "Relay input clock to outputs";
                 on: root.clock-thru;
                 toggled => { root.toggle-clock-thru(); }
             }
-            if !root.link-to-midi: SwitchRow {
+            if root.direction == 1: SwitchRow {
                 title: "Round BPM to Integer";
                 sub: "Commit whole BPM to Link";
                 on: root.round-bpm;
                 toggled => { root.toggle-round-bpm(); }
+            }
+            if root.direction == 2: HorizontalLayout {
+                height: 22px;
+                SectionLabel { text: "FOLLOW DECK"; vertical-alignment: center; }
+                Rectangle { }
+                PortStatus { text: root.cdj-status; kind: root.cdj-status-kind; }
+            }
+            if root.direction == 2: HorizontalLayout {
+                spacing: 6px;
+                height: 44px;
+                for f in [
+                    { n: 0, label: "Master" },
+                    { n: 1, label: "1" },
+                    { n: 2, label: "2" },
+                    { n: 3, label: "3" },
+                    { n: 4, label: "4" },
+                ]: Btn {
+                    text: f.label;
+                    font-size: 14px;
+                    active: root.cdj-follow == f.n;
+                    clicked => { root.set-cdj-follow(f.n); }
+                }
+            }
+            if root.direction == 2 && root.cdj-players.length == 0: Sub {
+                text: "No decks seen. Connect the network port to the CDJ switch.";
+            }
+            if root.direction == 2: Flickable {
+                content-height: cdj-list.preferred-height;
+                cdj-list := VerticalLayout {
+                    alignment: start;
+                    spacing: 6px;
+                    for p in root.cdj-players: Rectangle {
+                        height: 46px;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: p.followed ? Palette.teal : Palette.border;
+                        background: p.followed ? Palette.teal.with-alpha(0.10) : Palette.card;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            Text {
+                                width: 30px;
+                                text: p.number;
+                                color: p.followed ? Palette.teal : Palette.text;
+                                font-size: 18px;
+                                font-weight: 800;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Text { text: p.bpm; color: Palette.text; font-size: 14px; font-weight: 700; }
+                                Text { text: p.info; color: Palette.muted; font-size: 11px; overflow: elide; }
+                            }
+                            if p.master: VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 0;
+                                Pill { text: "MASTER"; kind: 4; }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 0;
+                                Pill { text: p.playing ? "PLAY" : "STOP"; kind: p.playing ? 1 : 0; }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
