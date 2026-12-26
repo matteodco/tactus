@@ -28,6 +28,8 @@ RestartSec=2
 CPUAffinity=0-2
 Nice=5
 OOMScoreAdjust=500
+# The UI locks its code in RAM (mlockall) so no touch waits on the SD card.
+LimitMEMLOCK=128M
 # Runs as root only to open /dev/tty0, /dev/fb0 and /dev/input; no other privileges.
 CapabilityBoundingSet=CAP_SYS_TTY_CONFIG
 NoNewPrivileges=yes

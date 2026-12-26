@@ -125,7 +125,36 @@ impl Ctx {
     }
 }
 
+/// `TACTUS_DISPLAY_DEBUG=1`: log touches and tab changes with the time since boot.
+fn debug(what: &str) {
+    thread_local! {
+        static ON: bool = std::env::var_os("TACTUS_DISPLAY_DEBUG").is_some();
+    }
+    if ON.with(|on| *on) {
+        let up = std::fs::read_to_string("/proc/uptime").unwrap_or_default();
+        eprintln!(
+            "debug: {what} at {} s since boot",
+            up.split_whitespace().next().unwrap_or("?")
+        );
+    }
+}
+
+/// Load all code and libraries into RAM now and keep them there. Otherwise the
+/// first use of each screen reads pages from the SD card, and right after boot,
+/// with the card busy, a touch could wait seconds (or tens of seconds) for them.
+fn lock_memory() {
+    // SAFETY: mlockall only changes how the kernel pages this process's memory.
+    let rc = unsafe { libc::mlockall(libc::MCL_CURRENT) };
+    if rc != 0 {
+        eprintln!(
+            "tactus-display: mlockall failed ({}); screens may be slow to open right after boot",
+            std::io::Error::last_os_error()
+        );
+    }
+}
+
 fn main() -> Result<(), slint::PlatformError> {
+    lock_memory();
     let host = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "127.0.0.1:80".to_string());
@@ -176,7 +205,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
 fn on_ws_event(ui: &MainWindow, event: WsEvent) {
     match event {
-        WsEvent::Connected => {}
+        WsEvent::Connected => debug("connected"),
         WsEvent::State(state, received) => apply_state(ui, *state, received),
         WsEvent::Disconnected => {
             ui.set_conn_state(0);
@@ -537,6 +566,7 @@ fn wire_play(ui: &MainWindow, ctx: &Ctx) {
     });
     let c = ctx.clone();
     ui.on_tab_shown(move |tab| {
+        debug(&format!("tab {tab} shown"));
         if tab == 4 {
             refresh_system(&c);
         }
@@ -936,8 +966,10 @@ fn power(ctx: &Ctx, action: &str) {
 }
 
 fn wire_system(ui: &MainWindow, ctx: &Ctx) {
-    ui.global::<Activity>()
-        .on_touched(|| APP.with_borrow(restart_idle_timer));
+    ui.global::<Activity>().on_touched(|| {
+        debug("touch");
+        APP.with_borrow(restart_idle_timer);
+    });
     let c = ctx.clone();
     ui.on_wake(move || wake(&c));
 
