@@ -1,0 +1,1060 @@
+// tac•tus native display UI for the board's own touchscreen (800x480).
+// Same layout and behaviour as the web /display page; state and commands go
+// through tactusd's loopback WebSocket and /api/system endpoints.
+
+global Palette {
+    out property <color> bg: #0d0f14;
+    out property <color> card: #151922;
+    out property <color> surface: #1b212e;
+    out property <color> border: #232a38;
+    out property <color> text: #eef2f7;
+    out property <color> muted: #8b96ab;
+    out property <color> amber: #f59e0b;
+    out property <color> teal: #2dd4bf;
+    out property <color> green: #22c55e;
+    out property <color> red: #ef4444;
+}
+
+// Every touch reports here so the Rust side can restart the auto-dim timer.
+export global Activity {
+    callback touched();
+}
+
+export struct PortItem {
+    title: string,
+    sub: string,
+    selected: bool,
+    disabled: bool,
+    // 0 none, 1 active, 2 relay, 3 idle, 4 waiting, 5 loop blocked
+    tag-kind: int,
+    tag: string,
+    unplugged: bool,
+}
+
+component Touch inherits TouchArea {
+    pointer-event(e) => {
+        if (e.kind == PointerEventKind.down) {
+            Activity.touched();
+        }
+    }
+}
+
+// kind: 0 neutral, 1 live (green), 2 warning (amber), 3 bad (red), 4 teal
+component Pill inherits Rectangle {
+    in property <string> text;
+    in property <int> kind;
+    property <color> fg: kind == 1 ? Palette.green : kind == 2 ? Palette.amber : kind == 3 ? Palette.red : kind == 4 ? Palette.teal : Palette.muted;
+    height: 24px;
+    width: label.preferred-width + 16px;
+    border-radius: 12px;
+    background: kind == 0 ? Palette.surface : fg.with-alpha(0.16);
+    label := Text {
+        text: root.text;
+        color: root.fg;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.6px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component Btn inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    in property <color> accent: Palette.teal;
+    in property <color> fg: Palette.text;
+    in property <color> tint: Palette.surface;
+    in property <color> edge: Palette.border;
+    in property <length> font-size: 18px;
+    callback clicked;
+    // Equal widths in a row, whatever the label length.
+    min-width: 0px;
+    preferred-width: 10px;
+    horizontal-stretch: 1;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: active ? accent : edge;
+    background: touch.pressed && enabled ? tint.brighter(40%) : (active ? accent.with-alpha(0.16) : tint);
+    opacity: enabled ? 1.0 : 0.4;
+    Text {
+        // Sized to the button, so the label never decides the button's width.
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: root.active ? root.accent : root.fg;
+        font-size: root.font-size;
+        font-weight: 700;
+        letter-spacing: 0.4px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := Touch {
+        clicked => {
+            if (root.enabled) {
+                root.clicked();
+            }
+        }
+    }
+}
+
+component SectionLabel inherits Text {
+    color: Palette.muted;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1px;
+}
+
+component Title inherits Text {
+    color: Palette.text;
+    font-size: 15px;
+    font-weight: 700;
+}
+
+component Sub inherits Text {
+    color: Palette.muted;
+    font-size: 12px;
+    wrap: word-wrap;
+}
+
+component Switch inherits Rectangle {
+    in property <bool> on;
+    callback toggled;
+    width: 52px;
+    height: 30px;
+    border-radius: 15px;
+    background: on ? Palette.teal : Palette.surface;
+    border-width: 1px;
+    border-color: on ? Palette.teal : Palette.border;
+    Rectangle {
+        x: root.on ? parent.width - self.width - 3px : 3px;
+        y: 3px;
+        width: 24px;
+        height: 24px;
+        border-radius: 12px;
+        background: root.on ? Palette.bg : Palette.muted;
+    }
+    Touch {
+        clicked => { root.toggled(); }
+    }
+}
+
+component SwitchRow inherits Rectangle {
+    in property <string> title;
+    in property <string> sub;
+    in property <bool> on;
+    callback toggled;
+    height: 62px;
+    border-radius: 12px;
+    background: Palette.card;
+    border-width: 1px;
+    border-color: Palette.border;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 12px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            Title { text: root.title; }
+            Sub { text: root.sub; wrap: no-wrap; overflow: elide; }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Switch {
+                on: root.on;
+                toggled => { root.toggled(); }
+            }
+        }
+    }
+    // The whole row toggles, not only the small switch.
+    Touch {
+        clicked => { root.toggled(); }
+    }
+}
+
+component Slider inherits Rectangle {
+    in property <float> minimum: 0;
+    in property <float> maximum: 100;
+    in property <float> step: 1;
+    in property <float> value;
+    callback moved(float);
+    callback released(float);
+    property <float> drag-value;
+    property <float> shown: touch.pressed ? drag-value : value;
+    property <float> frac: Math.max(0, Math.min(1, (shown - minimum) / Math.max(0.0001, maximum - minimum)));
+    height: 40px;
+    function at(x: length) -> float {
+        return Math.round((minimum + Math.max(0, Math.min(1, x / self.width)) * (maximum - minimum)) / step) * step;
+    }
+    Rectangle {
+        y: (parent.height - 6px) / 2;
+        height: 6px;
+        border-radius: 3px;
+        background: Palette.surface;
+    }
+    Rectangle {
+        x: 0;
+        y: (parent.height - 6px) / 2;
+        width: parent.width * root.frac;
+        height: 6px;
+        border-radius: 3px;
+        background: Palette.teal;
+    }
+    Rectangle {
+        x: (parent.width - self.width) * root.frac;
+        y: (parent.height - self.height) / 2;
+        width: 26px;
+        height: 26px;
+        border-radius: 13px;
+        background: Palette.text;
+    }
+    touch := Touch {
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                Activity.touched();
+                root.drag-value = root.at(self.mouse-x);
+                root.moved(root.drag-value);
+            } else if (e.kind == PointerEventKind.up) {
+                root.released(root.drag-value);
+            }
+        }
+        moved => {
+            root.drag-value = root.at(self.mouse-x);
+            root.moved(root.drag-value);
+        }
+    }
+}
+
+// Title row, readout, "0 ms" reset, and a -0.5 / slider / +0.5 row.
+component OffsetBlock inherits VerticalLayout {
+    in property <string> title;
+    in property <string> readout;
+    in property <float> value;
+    callback moved(float);
+    callback released(float);
+    callback step(float);
+    callback reset();
+    spacing: 6px;
+    HorizontalLayout {
+        spacing: 8px;
+        Title { text: root.title; vertical-alignment: center; }
+        Rectangle { }
+        Text {
+            text: root.readout;
+            color: Palette.teal;
+            font-size: 14px;
+            font-weight: 700;
+            font-family: "DejaVu Sans Mono";
+            vertical-alignment: center;
+        }
+        Btn {
+            width: 64px;
+            height: 32px;
+            text: "0 ms";
+            font-size: 13px;
+            clicked => { root.reset(); }
+        }
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        Btn {
+            width: 58px;
+            height: 40px;
+            text: "-0.5";
+            font-size: 14px;
+            clicked => { root.step(-0.5); }
+        }
+        Slider {
+            minimum: -50;
+            maximum: 50;
+            step: 0.5;
+            value: root.value;
+            moved(v) => { root.moved(v); }
+            released(v) => { root.released(v); }
+        }
+        Btn {
+            width: 58px;
+            height: 40px;
+            text: "+0.5";
+            font-size: 14px;
+            clicked => { root.step(0.5); }
+        }
+    }
+}
+
+component PortRow inherits Rectangle {
+    in property <PortItem> item;
+    in property <bool> radio;
+    callback clicked;
+    callback remove;
+    property <color> tag-color: item.tag-kind == 1 || item.tag-kind == 2 ? Palette.teal : item.tag-kind == 4 ? Palette.amber : item.tag-kind == 5 ? Palette.red : Palette.muted;
+    height: 54px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: item.selected ? Palette.teal : Palette.border;
+    background: touch.pressed && !item.disabled ? Palette.surface.brighter(40%) : item.selected ? Palette.teal.with-alpha(0.10) : Palette.card;
+    opacity: item.disabled ? 0.45 : 1.0;
+    touch := Touch {
+        clicked => {
+            if (!root.item.disabled && !root.item.unplugged) {
+                root.clicked();
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.item.title;
+                color: root.item.unplugged ? Palette.muted : Palette.text;
+                font-size: 14px;
+                font-weight: 700;
+                overflow: elide;
+            }
+            Text {
+                text: root.item.sub;
+                color: Palette.muted;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+        if root.item.tag != "": VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Rectangle {
+                height: 22px;
+                width: tag-label.preferred-width + 14px;
+                border-radius: 11px;
+                background: root.tag-color.with-alpha(0.16);
+                tag-label := Text {
+                    text: root.item.tag;
+                    color: root.tag-color;
+                    font-size: 11px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        if root.item.unplugged: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Btn {
+                width: 76px;
+                height: 32px;
+                text: "Remove";
+                font-size: 12px;
+                fg: Palette.red;
+                clicked => { root.remove(); }
+            }
+        }
+        if !root.item.unplugged: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Rectangle {
+                width: 24px;
+                height: 24px;
+                border-radius: root.radio ? 12px : 6px;
+                border-width: 2px;
+                border-color: root.item.selected ? Palette.teal : Palette.border;
+                background: root.item.selected ? Palette.teal : transparent;
+                Text {
+                    text: root.item.selected ? "✓" : "";
+                    color: Palette.bg;
+                    font-size: 14px;
+                    font-weight: 800;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+component PortStatus inherits Rectangle {
+    in property <string> text;
+    // 0 off, 1 ok, 2 waiting
+    in property <int> kind;
+    property <color> fg: kind == 1 ? Palette.green : kind == 2 ? Palette.amber : Palette.muted;
+    height: 22px;
+    width: Math.min(220px, label.preferred-width + 14px);
+    border-radius: 11px;
+    background: fg.with-alpha(0.14);
+    label := Text {
+        width: parent.width - 14px;
+        text: root.text;
+        color: root.fg;
+        font-size: 11px;
+        font-weight: 700;
+        overflow: elide;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component MainWindow inherits Window {
+    width: 800px;
+    height: 480px;
+    background: Palette.bg;
+    default-font-family: "DejaVu Sans";
+
+    // 0 play, 1 sync, 2 midi, 3 cv, 4 system
+    in-out property <int> tab: 0;
+
+    // Connection and header.
+    in property <int> conn-state; // 0 reconnecting, 1 live
+    in property <bool> link-to-midi: true;
+    in property <bool> playing;
+    in property <string> lock-text: "LINK CLOCK";
+    in property <int> lock-kind: 4;
+    in property <int> peers;
+    in property <string> health-text;
+    in property <int> health-kind;
+    in property <bool> low-power;
+    in property <string> ap-text;
+    in property <int> ap-kind;
+
+    // Play tab.
+    in property <string> bpm-text: "--.-";
+    in property <string> diag-long: "--.--";
+    in property <string> diag-fast: "--.--";
+    in property <string> diag-phase: "0.0 ms";
+    in property <bool> resync-confirmed;
+    in property <int> beat-count: 4;
+    in property <int> active-beat: -1;
+    in property <int> fill-px;
+
+    // Sync tab.
+    in property <int> quantum: 4;
+    in property <bool> start-stop-sync;
+    in property <bool> clock-thru;
+    in property <bool> round-bpm;
+    in property <float> offset-ms;
+    in property <string> offset-text: "+0.0 ms";
+
+    // MIDI tab.
+    in property <[PortItem]> inputs;
+    in property <[PortItem]> outputs;
+    in property <string> in-status: "Disabled";
+    in property <int> in-status-kind;
+    in property <string> out-status: "Disabled";
+    in property <int> out-status-kind;
+    in property <bool> no-ports;
+
+    // CV tab.
+    in property <bool> cv-enabled;
+    in property <string> cv-status: "Disabled";
+    in property <bool> cv-warning;
+    in property <string> cv-warning-title;
+    in property <string> cv-warning-detail;
+    in property <int> cv-ppqn: 4;
+    in property <bool> cv-bipolar;
+    in property <bool> cv-reset-on-stop;
+    in property <float> cv-offset-ms;
+    in property <string> cv-offset-text: "+0.0 ms";
+    in property <int> cv-level-db;
+
+    // System tab.
+    in property <bool> has-backlight;
+    in property <bool> has-power;
+    in property <float> brightness;
+    in property <float> brightness-min;
+    in property <float> brightness-max: 255;
+    in property <string> brightness-text: "100%";
+    in property <int> dim-after;
+    in property <string> armed: ""; // "reboot" / "poweroff" while waiting for the second tap
+    in property <string> power-status;
+    in property <string> power-overlay;
+
+    // Auto-dim: while set, a full-screen layer takes the next touch to wake up.
+    in property <bool> wake-layer;
+
+    callback nudge(float);
+    callback toggle-play();
+    callback resync();
+    callback set-direction(bool); // true = link_to_midi
+    callback set-quantum(int);
+    callback toggle-start-stop();
+    callback toggle-clock-thru();
+    callback toggle-round-bpm();
+    callback offset-moved(float);
+    callback offset-released(float);
+    callback offset-step(float);
+    callback offset-reset();
+    callback input-clicked(int);
+    callback output-clicked(int);
+    callback output-remove(int);
+    callback toggle-cv();
+    callback set-cv-ppqn(int);
+    callback set-cv-bipolar(bool);
+    callback toggle-cv-reset();
+    callback cv-offset-moved(float);
+    callback cv-offset-released(float);
+    callback cv-offset-step(float);
+    callback cv-offset-reset();
+    callback set-cv-level(int);
+    callback brightness-moved(float);
+    callback brightness-released(float);
+    callback set-dim-after(int);
+    callback power(string);
+    callback tab-shown(int);
+    callback wake();
+
+    // Touches on empty space count as activity too.
+    Touch { }
+
+    // ---------------------------------------------------------------- top bar
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 800px;
+        height: 48px;
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 6px;
+            HorizontalLayout {
+                horizontal-stretch: 0;
+                Text { text: "tac"; color: Palette.text; font-size: 21px; font-weight: 800; vertical-alignment: center; }
+                Text {
+                    text: "•";
+                    color: root.playing && root.active-beat == 0 ? #ffd27a : Palette.amber;
+                    font-size: 21px;
+                    font-weight: 800;
+                    vertical-alignment: center;
+                }
+                Text { text: "tus"; color: Palette.text; font-size: 21px; font-weight: 800; vertical-alignment: center; }
+            }
+            Rectangle { }
+            HorizontalLayout {
+                horizontal-stretch: 0;
+                spacing: 6px;
+                padding-top: 12px;
+                padding-bottom: 12px;
+                if root.low-power: Pill { text: "LOW POWER"; kind: 3; }
+                if root.health-text != "": Pill { text: root.health-text; kind: root.health-kind; }
+                if root.ap-text != "": Pill { text: root.ap-text; kind: root.ap-kind; }
+                Pill { text: root.link-to-midi ? "LINK → MIDI" : "MIDI → LINK"; }
+                Pill { text: root.playing ? "PLAYING" : "STOPPED"; kind: root.playing ? 1 : 0; }
+                Pill { text: root.lock-text; kind: root.lock-kind; }
+                Pill { text: root.peers + " LINK"; kind: root.peers > 0 ? 4 : 0; }
+                Pill { text: root.conn-state == 1 ? "LIVE" : "RECONNECTING"; kind: root.conn-state == 1 ? 1 : 2; }
+            }
+        }
+    }
+    Rectangle { x: 0; y: 47px; width: 800px; height: 1px; background: Palette.border; }
+
+    // -------------------------------------------------------------- play tab
+    if root.tab == 0: Rectangle {
+        x: 0;
+        y: 48px;
+        width: 800px;
+        height: 372px;
+        Text {
+            x: 14px;
+            y: 70px;
+            width: 504px;
+            height: 72px;
+            text: root.bpm-text;
+            color: Palette.text;
+            font-size: 54px;
+            font-weight: 800;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        Text { x: 362px; y: 104px; text: "BPM"; color: Palette.muted; font-size: 16px; font-weight: 700; letter-spacing: 1px; }
+
+        if root.link-to-midi: HorizontalLayout {
+            x: 14px;
+            y: 148px;
+            width: 504px;
+            height: 52px;
+            spacing: 10px;
+            Btn { text: "-1"; clicked => { root.nudge(-1.0); } }
+            Btn { text: "-0.5"; clicked => { root.nudge(-0.5); } }
+            Btn { text: "+0.5"; clicked => { root.nudge(0.5); } }
+            Btn { text: "+1"; clicked => { root.nudge(1.0); } }
+        }
+        if !root.link-to-midi: HorizontalLayout {
+            x: 14px;
+            y: 148px;
+            width: 504px;
+            height: 52px;
+            spacing: 10px;
+            for cell in [
+                { label: "MIDI 10S", value: root.diag-long },
+                { label: "FAST 1.5S", value: root.diag-fast },
+                { label: "PHASE ERR", value: root.diag-phase },
+            ]: Rectangle {
+                border-radius: 10px;
+                background: Palette.card;
+                border-width: 1px;
+                border-color: Palette.border;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    SectionLabel { text: cell.label; horizontal-alignment: center; }
+                    Text {
+                        text: cell.value;
+                        color: Palette.text;
+                        font-size: 17px;
+                        font-weight: 700;
+                        font-family: "DejaVu Sans Mono";
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            x: 14px;
+            y: 216px;
+            width: 504px;
+            height: 52px;
+            spacing: root.beat-count > 8 ? 4px : 10px;
+            for i in root.beat-count: Rectangle {
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: i == root.active-beat ? (i == 0 ? Palette.amber : Palette.teal) : Palette.border;
+                background: i == root.active-beat ? (i == 0 ? Palette.amber.with-alpha(0.18) : Palette.teal.with-alpha(0.16)) : Palette.surface;
+                Text {
+                    text: i + 1;
+                    color: i == root.active-beat ? (i == 0 ? Palette.amber : Palette.teal) : Palette.muted;
+                    font-size: 18px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // The fill width is set in whole pixels so frames where it does not move draw nothing.
+        Rectangle {
+            x: 14px;
+            y: 284px;
+            width: 504px;
+            height: 6px;
+            border-radius: 3px;
+            background: Palette.surface;
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: root.fill-px * 1px;
+                height: 6px;
+                border-radius: 3px;
+                background: @linear-gradient(90deg, Palette.amber 0%, Palette.teal 100%);
+            }
+        }
+
+        if root.link-to-midi: Btn {
+            x: 536px;
+            y: 12px;
+            width: 250px;
+            height: 167px;
+            text: root.playing ? "Stop" : "Play";
+            font-size: 20px;
+            fg: root.playing ? Palette.red : Palette.teal;
+            tint: root.playing ? Palette.red.with-alpha(0.12) : Palette.teal.with-alpha(0.12);
+            edge: root.playing ? Palette.red.with-alpha(0.6) : Palette.teal.with-alpha(0.6);
+            clicked => { root.toggle-play(); }
+        }
+        Btn {
+            x: 536px;
+            y: 193px;
+            width: 250px;
+            height: 167px;
+            text: root.resync-confirmed ? "Resync Sent" : "Resync Downbeat";
+            font-size: 20px;
+            fg: Palette.amber;
+            tint: root.resync-confirmed ? Palette.amber.with-alpha(0.30) : Palette.amber.with-alpha(0.14);
+            edge: Palette.amber.with-alpha(0.6);
+            clicked => { root.resync(); }
+        }
+    }
+
+    // -------------------------------------------------------------- sync tab
+    if root.tab == 1: HorizontalLayout {
+        x: 0;
+        y: 48px;
+        width: 800px;
+        height: 372px;
+        padding: 14px;
+        spacing: 14px;
+        VerticalLayout {
+            alignment: start;
+            spacing: 8px;
+            SectionLabel { text: "DIRECTION"; }
+            HorizontalLayout {
+                spacing: 8px;
+                height: 44px;
+                Btn { text: "Link → MIDI"; font-size: 15px; active: root.link-to-midi; clicked => { root.set-direction(true); } }
+                Btn { text: "MIDI → Link"; font-size: 15px; active: !root.link-to-midi; clicked => { root.set-direction(false); } }
+            }
+            SectionLabel { text: "BAR QUANTUM"; }
+            HorizontalLayout {
+                spacing: 8px;
+                height: 44px;
+                for q in [3, 4, 6, 8]: Btn {
+                    text: q;
+                    font-size: 15px;
+                    active: root.quantum == q;
+                    clicked => { root.set-quantum(q); }
+                }
+            }
+            Rectangle { height: 6px; }
+            OffsetBlock {
+                title: "MIDI Latency Offset";
+                readout: root.offset-text;
+                value: root.offset-ms;
+                moved(v) => { root.offset-moved(v); }
+                released(v) => { root.offset-released(v); }
+                step(d) => { root.offset-step(d); }
+                reset => { root.offset-reset(); }
+            }
+        }
+        VerticalLayout {
+            alignment: start;
+            spacing: 10px;
+            SwitchRow {
+                title: "Start / Stop Sync";
+                sub: "Send / follow MIDI Start & Stop";
+                on: root.start-stop-sync;
+                toggled => { root.toggle-start-stop(); }
+            }
+            if !root.link-to-midi: SwitchRow {
+                title: "MIDI Clock Thru";
+                sub: "Relay input clock to outputs";
+                on: root.clock-thru;
+                toggled => { root.toggle-clock-thru(); }
+            }
+            if !root.link-to-midi: SwitchRow {
+                title: "Round BPM to Integer";
+                sub: "Commit whole BPM to Link";
+                on: root.round-bpm;
+                toggled => { root.toggle-round-bpm(); }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------- midi tab
+    if root.tab == 2: HorizontalLayout {
+        x: 0;
+        y: 48px;
+        width: 800px;
+        height: 372px;
+        padding: 14px;
+        spacing: 14px;
+        VerticalLayout {
+            spacing: 8px;
+            HorizontalLayout {
+                height: 24px;
+                Title { text: "MIDI Input"; vertical-alignment: center; }
+                Rectangle { }
+                PortStatus { text: root.in-status; kind: root.in-status-kind; }
+            }
+            if root.no-ports: Sub {
+                text: "No USB-MIDI device detected. Plug in a class-compliant device; tac•tus attaches automatically.";
+            }
+            Flickable {
+                content-height: in-list.preferred-height;
+                in-list := VerticalLayout {
+                    alignment: start;
+                    spacing: 6px;
+                    for item[i] in root.inputs: PortRow {
+                        item: item;
+                        radio: true;
+                        clicked => { root.input-clicked(i); }
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            spacing: 8px;
+            HorizontalLayout {
+                height: 24px;
+                Title { text: "MIDI Outputs"; vertical-alignment: center; }
+                Rectangle { }
+                PortStatus { text: root.out-status; kind: root.out-status-kind; }
+            }
+            if root.outputs.length == 0: Sub { text: "No writable MIDI outputs connected."; }
+            Flickable {
+                content-height: out-list.preferred-height;
+                out-list := VerticalLayout {
+                    alignment: start;
+                    spacing: 6px;
+                    for item[i] in root.outputs: PortRow {
+                        item: item;
+                        clicked => { root.output-clicked(i); }
+                        remove => { root.output-remove(i); }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- cv tab
+    if root.tab == 3: HorizontalLayout {
+        x: 0;
+        y: 48px;
+        width: 800px;
+        height: 372px;
+        padding: 14px;
+        spacing: 14px;
+        VerticalLayout {
+            alignment: start;
+            spacing: 8px;
+            SwitchRow {
+                title: "CV / Audio Sync";
+                sub: root.cv-status;
+                on: root.cv-enabled;
+                toggled => { root.toggle-cv(); }
+            }
+            if root.cv-warning: Rectangle {
+                border-radius: 10px;
+                background: Palette.amber.with-alpha(0.14);
+                border-width: 1px;
+                border-color: Palette.amber.with-alpha(0.6);
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 3px;
+                    Text { text: root.cv-warning-title; color: Palette.amber; font-size: 14px; font-weight: 700; }
+                    Text { text: root.cv-warning-detail; color: Palette.text; font-size: 12px; wrap: word-wrap; }
+                }
+            }
+            SectionLabel { text: "CLOCK PPQN"; }
+            HorizontalLayout {
+                spacing: 8px;
+                height: 44px;
+                for p in [1, 2, 4, 24]: Btn {
+                    text: p;
+                    font-size: 15px;
+                    active: root.cv-ppqn == p;
+                    clicked => { root.set-cv-ppqn(p); }
+                }
+            }
+            SectionLabel { text: "PULSE POLARITY"; }
+            HorizontalLayout {
+                spacing: 8px;
+                height: 44px;
+                Btn { text: "Unipolar"; font-size: 15px; active: !root.cv-bipolar; clicked => { root.set-cv-bipolar(false); } }
+                Btn { text: "Bipolar"; font-size: 15px; active: root.cv-bipolar; clicked => { root.set-cv-bipolar(true); } }
+            }
+        }
+        VerticalLayout {
+            alignment: start;
+            spacing: 8px;
+            SwitchRow {
+                title: "Reset on Stop";
+                sub: "Right channel Reset pulse on Stop";
+                on: root.cv-reset-on-stop;
+                toggled => { root.toggle-cv-reset(); }
+            }
+            OffsetBlock {
+                title: "CV Latency Offset";
+                readout: root.cv-offset-text;
+                value: root.cv-offset-ms;
+                moved(v) => { root.cv-offset-moved(v); }
+                released(v) => { root.cv-offset-released(v); }
+                step(d) => { root.cv-offset-step(d); }
+                reset => { root.cv-offset-reset(); }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                SectionLabel { text: "OUTPUT LEVEL"; vertical-alignment: center; }
+                Text {
+                    text: root.cv-level-db + " dB";
+                    color: Palette.teal;
+                    font-size: 12px;
+                    font-weight: 700;
+                    font-family: "DejaVu Sans Mono";
+                    vertical-alignment: center;
+                }
+                Rectangle { }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                height: 44px;
+                for l in [0, -6, -12, -20]: Btn {
+                    text: l == 0 ? "0 dB" : "" + l;
+                    font-size: 15px;
+                    active: root.cv-level-db == l;
+                    clicked => { root.set-cv-level(l); }
+                }
+            }
+            Sub { text: "0 dB for clock inputs. Lower it for headphones."; }
+        }
+    }
+
+    // ------------------------------------------------------------ system tab
+    if root.tab == 4: Rectangle {
+        x: 0;
+        y: 48px;
+        width: 800px;
+        height: 372px;
+        HorizontalLayout {
+            x: 0;
+            y: 0;
+            width: 800px;
+            height: 330px;
+            padding: 14px;
+            spacing: 14px;
+            VerticalLayout {
+                alignment: start;
+                spacing: 8px;
+                if root.has-backlight: HorizontalLayout {
+                    Title { text: "Brightness"; vertical-alignment: center; }
+                    Rectangle { }
+                    Text {
+                        text: root.brightness-text;
+                        color: Palette.teal;
+                        font-size: 14px;
+                        font-weight: 700;
+                        font-family: "DejaVu Sans Mono";
+                    }
+                }
+                if root.has-backlight: Slider {
+                    minimum: root.brightness-min;
+                    maximum: root.brightness-max;
+                    step: 1;
+                    value: root.brightness;
+                    moved(v) => { root.brightness-moved(v); }
+                    released(v) => { root.brightness-released(v); }
+                }
+                if root.has-backlight: Rectangle { height: 6px; }
+                if root.has-backlight: HorizontalLayout {
+                    Title { text: "Dim After"; vertical-alignment: center; }
+                    Rectangle { }
+                    Text {
+                        text: root.dim-after <= 0 ? "Off" : Math.mod(root.dim-after, 60) == 0 ? (root.dim-after / 60) + " min" : root.dim-after + " s";
+                        color: Palette.teal;
+                        font-size: 14px;
+                        font-weight: 700;
+                        font-family: "DejaVu Sans Mono";
+                    }
+                }
+                if root.has-backlight: HorizontalLayout {
+                    spacing: 6px;
+                    height: 44px;
+                    for d in [
+                        { s: 0, label: "Off" },
+                        { s: 15, label: "15s" },
+                        { s: 30, label: "30s" },
+                        { s: 60, label: "1m" },
+                        { s: 300, label: "5m" },
+                        { s: 600, label: "10m" },
+                    ]: Btn {
+                        text: d.label;
+                        font-size: 13px;
+                        active: root.dim-after == d.s;
+                        clicked => { root.set-dim-after(d.s); }
+                    }
+                }
+                if root.has-backlight: Sub { text: "Touch the screen to wake it."; }
+                if !root.has-backlight && !root.has-power: Sub { text: "System controls are unavailable on this board."; }
+            }
+            VerticalLayout {
+                alignment: start;
+                spacing: 10px;
+                if root.has-power: Title { text: "Power"; }
+                if root.has-power: HorizontalLayout {
+                    spacing: 10px;
+                    height: 52px;
+                    Btn {
+                        text: root.armed == "reboot" ? "Tap to Reboot" : "Reboot";
+                        font-size: 15px;
+                        active: root.armed == "reboot";
+                        accent: Palette.amber;
+                        clicked => { root.power("reboot"); }
+                    }
+                    Btn {
+                        text: root.armed == "poweroff" ? "Tap to Shut Down" : "Shut Down";
+                        font-size: 15px;
+                        fg: Palette.red;
+                        active: root.armed == "poweroff";
+                        accent: Palette.red;
+                        edge: Palette.red.with-alpha(0.4);
+                        clicked => { root.power("poweroff"); }
+                    }
+                }
+                if root.has-power: Sub { text: "Tap twice to confirm."; }
+                if root.power-status != "": Sub { text: root.power-status; }
+            }
+        }
+        Text {
+            x: 14px;
+            y: 336px;
+            width: 772px;
+            text: "tac•tus is an independent open-source project, not affiliated with Ableton AG. Ableton® and Link™ are trademarks of Ableton AG.";
+            color: Palette.muted;
+            font-size: 10px;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+    }
+
+    // ------------------------------------------------------------------ tabs
+    Rectangle { x: 0; y: 420px; width: 800px; height: 1px; background: Palette.border; }
+    HorizontalLayout {
+        x: 0;
+        y: 421px;
+        width: 800px;
+        height: 59px;
+        for name[i] in ["PLAY", "SYNC", "MIDI", "CV", "SYSTEM"]: Rectangle {
+            width: 160px;
+            background: i == root.tab ? Palette.teal.with-alpha(0.10) : Palette.card;
+            Rectangle {
+                x: 0;
+                y: 0;
+                height: 3px;
+                background: i == root.tab ? Palette.teal : transparent;
+            }
+            Text {
+                width: parent.width;
+                height: parent.height;
+                text: name;
+                color: i == root.tab ? Palette.teal : Palette.muted;
+                font-size: 15px;
+                font-weight: 700;
+                letter-spacing: 1px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            Touch {
+                clicked => {
+                    root.tab = i;
+                    root.tab-shown(i);
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------- power overlay
+    if root.power-overlay != "": Rectangle {
+        background: Palette.bg;
+        Text {
+            text: root.power-overlay;
+            color: Palette.text;
+            font-size: 26px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        TouchArea { }
+    }
+
+    // Takes the touch that wakes a dimmed display, so it never presses a control.
+    if root.wake-layer: TouchArea {
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.wake();
+            }
+        }
+    }
+}

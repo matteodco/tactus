@@ -1,0 +1,31 @@
+[package]
+name = "tactus-display"
+description = "Native touchscreen UI for tactusd (prototype)"
+version = "0.1.0"
+edition = "2021"
+license = "MPL-2.0"
+publish = false
+
+# Kept out of the main workspace while it is a prototype: Slint's Linux KMS backend
+# only builds for Linux, and the main verification loop must not depend on it.
+[workspace]
+
+[dependencies]
+tactus-protocol = { path = "../tactus-protocol" }
+serde_json = "1"
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+slint = { version = "1.19", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-linuxkms-noseat",
+    "renderer-software",
+    "software-renderer-systemfonts",
+] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[profile.release]
+# Same Cortex-A53 workaround as the main workspace (see the root Cargo.toml).
+lto = "fat"
+codegen-units = 1

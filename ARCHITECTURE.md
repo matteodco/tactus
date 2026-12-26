@@ -15,6 +15,7 @@ tactus/
 │   ├── tactus-link-sys/              # FFI bindings + safe wrapper around extensions/abl_link
 │   ├── tactus-sync-core/             # Pure Rust sync state machine, OLS (up to 30 s), step detector, phase lock (no ALSA/OS deps)
 │   ├── tactus-protocol/              # Shared Command / Telemetry / Config types (serde JSON & TOML)
+│   ├── tactus-display/               # Optional native touchscreen UI (Slint, separate binary, own Cargo workspace)
 │   └── tactusd/                      # Main daemon binary (RT thread + ALSA RawMIDI + ALSA PCM/CTL CV sync + tokio/axum + embedded web UI + MCU RPC + LED1)
 │       └── web/                      # Vanilla HTML/CSS/JS/icons embedded via include_str!/include_bytes!
 ├── mcu/
@@ -46,6 +47,7 @@ tactus/
         ├── tactus-dhcp.service       # Supervises foreground dnsmasq DHCP server (BindsTo=tactus-ap)
         ├── tactus-led-fault@.service # Writes per-service fault sentinel & drives LED1 red blink on unit failure
         ├── tactus-kiosk.service      # Optional (--with-display): cage + Chromium on tty1 as user 'kiosk', cores 0-2, RAM-only profile
+        ├── tactus-display.service    # Optional (--display-binary): native Slint UI on tty1/fb0, cores 0-2, sandboxed root
         └── tactusd.service           # Runs tactusd with CAP_SYS_NICE, decoupled from tactus-ap (Wants= only)
 ```
 
@@ -117,3 +119,4 @@ Both WebSocket (JSON) and `arduino-router` (MessagePack-RPC) share the exact sam
 3. `avahi-daemon` (`use-ipv6=no` in `/etc/avahi/avahi-daemon.conf`) publishes `tactus.local` (or configured hostname) over IPv4 alongside `_tactus._tcp` (`board=` and `serial_number=` from sysfs/device-tree) and `_http._tcp`.
 4. `tactusd.service` starts immediately (`After=network.target arduino-router.service`, `Wants=arduino-router.service tactus-ap.service` — intentionally decoupled from `tactus-ap.service` with no `After=`) with `CapabilityBoundingSet=CAP_SYS_NICE CAP_IPC_LOCK CAP_NET_BIND_SERVICE` and `ReadWritePaths=/var/lib/tactus /run/tactus -/run/arduino-router.sock -/sys/class/leds/unoq:user-{red,green,blue}1`.
 5. Optional (`provision-debian.sh --with-display`): `tactus-kiosk.service` (`After=tactusd.service`, `Conflicts=getty@tty1.service`) runs the `cage` Wayland compositor on `tty1` as the unprivileged `kiosk` user. Its launcher pre-reads Chromium into the page cache while polling `/healthz`, then opens `http://localhost/display`; a 60 s watchdog restarts it if the page never connects. The browser profile and logs stay in `/run/tactus-kiosk` (RAM), and `CPUAffinity=0-2` keeps it off the `rt-sync` core.
+   Alternatively (`--display-binary`), `tactus-display.service` (`Conflicts=tactus-kiosk.service`) runs the native `tactus-display` binary (`crates/tactus-display`, Slint software renderer on `/dev/fb0`, libinput touch). It is a separate process that uses the same loopback `/ws` and `/api/system/*` interface as `/display`, so `tactusd` is unchanged and a UI crash never touches `rt-sync`.

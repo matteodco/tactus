@@ -1,0 +1,49 @@
+[Unit]
+Description=Tactus native display UI on the local touchscreen
+# Optional: installed only by provision-debian.sh --display-binary. Replaces the
+# Chromium kiosk (tactus-kiosk.service); the two cannot share the screen.
+After=systemd-user-sessions.service tactusd.service
+Conflicts=getty@tty1.service tactus-kiosk.service
+After=getty@tty1.service
+ConditionPathExists=/dev/fb0
+
+[Service]
+Type=simple
+# Draw through the framebuffer: Slint's software renderer then repaints only the
+# pixels that changed (DRM dumb buffers make it redraw the whole screen every frame).
+Environment=SLINT_BACKEND_LINUXFB=1
+Environment=XDG_CACHE_HOME=/tmp
+ExecStart=/usr/local/bin/tactus-display
+# tty1 becomes the controlling terminal, so the UI may switch it to graphics mode
+# (no console text over the UI) and back on exit.
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+StandardInput=tty-fail
+StandardOutput=journal
+StandardError=journal
+Restart=always
+RestartSec=2
+# Leave core 3 to tactusd's rt-sync thread.
+CPUAffinity=0-2
+Nice=5
+OOMScoreAdjust=500
+# Runs as root only to open /dev/tty0, /dev/fb0 and /dev/input; no other privileges.
+CapabilityBoundingSet=CAP_SYS_TTY_CONFIG
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

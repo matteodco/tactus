@@ -20,7 +20,12 @@ This tac•tus release bundle combines the following components:
    - **License:** Apache License 2.0 (`Apache-2.0`).
    - **Source:** https://github.com/arduino/ArduinoCore-zephyr and https://github.com/arduino-libraries/Arduino_RouterBridge
 
-5. **Offline Debian Trixie `arm64` Packages (`debs/arm64/`)**
+5. **Slint (optional `tactus-display` native touchscreen UI, `crates/tactus-display`)**
+   - **License:** GNU General Public License v3.0 only (`GPL-3.0-only`), one of Slint's three licensing options (its royalty-free license excludes embedded systems).
+   - **Source:** https://github.com/slint-ui/slint
+   - `tactus-display` source stays `MPL-2.0`; compiled `tactus-display` binaries are distributed under `GPL-3.0-only`. It is a separate program from `tactusd` and only talks to it over local HTTP/WebSocket.
+
+6. **Offline Debian Trixie `arm64` Packages (`debs/arm64/`)**
    - Unmodified Debian 13 (`trixie`) `arm64` packages (`hostapd`, `dnsmasq`, `iw`, and runtime dependencies) downloaded from `deb.debian.org` under their respective upstream open-source licenses. Source packages are available via `apt-get source` on Debian Trixie (`https://deb.debian.org/debian`).
 
 ## Trademarks & Non-Affiliation Disclaimer

@@ -20,6 +20,7 @@ ARDUINO_PASSWORD_FILE=""
 SUDO_TARGET_USER=""
 BOARD_ID=""
 WITH_DISPLAY=0
+DISPLAY_BINARY=""
 
 usage() {
   cat <<'EOF'
@@ -49,6 +50,9 @@ Options:
                       Read new password for user 'arduino' from PATH, apply via chpasswd, and delete PATH
   --with-display      Also set up the local touchscreen kiosk (cage + Chromium showing
                       http://localhost/display) for boards with an attached display
+  --display-binary PATH
+                      Set up the local touchscreen with the native tactus-display UI from
+                      PATH instead of Chromium (lighter: no browser; implies --with-display)
   --verify            Run post-provision verification checks
   --force-ap          Bypass SSH-over-wlan0 lockout protection during --activate-ap
   -h, --help          Show this help message
@@ -171,6 +175,15 @@ while [[ $# -gt 0 ]]; do
     --with-display)
       WITH_DISPLAY=1
       shift
+      ;;
+    --display-binary)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "error: --display-binary requires a file path" >&2
+        exit 1
+      fi
+      WITH_DISPLAY=1
+      DISPLAY_BINARY="$2"
+      shift 2
       ;;
     --force-ap)
       FORCE_AP=1
@@ -854,6 +867,53 @@ install_display_kiosk() {
   fi
 }
 
+# Native UI (Slint on the framebuffer): no browser, compositor or kiosk user needed.
+install_display_native() {
+  log "Setting up the native local display UI (tactus-display on tty1)..."
+  if [[ ! -f "$DISPLAY_BINARY" ]]; then
+    echo "error: --display-binary '${DISPLAY_BINARY}' does not exist" >&2
+    exit 1
+  fi
+  if [[ ! -e /dev/fb0 ]]; then
+    log "WARNING: no /dev/fb0 found; tactus-display needs a framebuffer display."
+  fi
+  local pkgs=(libinput10 libxkbcommon0 libfontconfig1 fonts-dejavu-core) missing=() pkg
+  for pkg in "${pkgs[@]}"; do
+    dpkg -s "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+  done
+  if [[ ${#missing[@]} -gt 0 ]]; then
+    log "Installing display packages via apt: ${missing[*]}"
+    apt-get update
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"
+  fi
+
+  local changed=0
+  if ! cmp -s "$DISPLAY_BINARY" /usr/local/bin/tactus-display ||
+     ! cmp -s "${SYSTEM_DIR}/systemd/tactus-display.service" /etc/systemd/system/tactus-display.service; then
+    changed=1
+  fi
+  install -m 0755 "$DISPLAY_BINARY" /usr/local/bin/tactus-display
+  install -m 0644 "${SYSTEM_DIR}/systemd/tactus-display.service" /etc/systemd/system/tactus-display.service
+
+  # The two UIs cannot share the screen: retire the Chromium kiosk if it was set up.
+  if systemctl list-unit-files tactus-kiosk.service >/dev/null 2>&1 &&
+     systemctl is-enabled --quiet tactus-kiosk.service 2>/dev/null; then
+    log "Disabling tactus-kiosk.service (replaced by tactus-display.service)..."
+    systemctl disable --now tactus-kiosk.service
+  fi
+
+  systemctl daemon-reload
+  if systemctl is-active --quiet tactus-display.service; then
+    systemctl enable tactus-display.service
+    if [[ "$changed" -eq 1 ]]; then
+      log "Restarting tactus-display.service after update..."
+      systemctl restart tactus-display.service
+    fi
+  else
+    systemctl enable --now tactus-display.service
+  fi
+}
+
 configure_hostname() {
   local new_host="$1"
   log "Setting hostname to '${new_host}'..."
@@ -1075,10 +1135,12 @@ verify_board() {
   fi
 
   if [[ "$WITH_DISPLAY" -eq 1 ]]; then
-    if systemctl is-enabled --quiet tactus-kiosk.service 2>/dev/null; then
-      echo "  [PASS] tactus-kiosk.service is enabled"
+    local display_unit=tactus-kiosk.service
+    [[ -n "$DISPLAY_BINARY" ]] && display_unit=tactus-display.service
+    if systemctl is-enabled --quiet "$display_unit" 2>/dev/null; then
+      echo "  [PASS] ${display_unit} is enabled"
     else
-      echo "  [FAIL] tactus-kiosk.service is not enabled" >&2
+      echo "  [FAIL] ${display_unit} is not enabled" >&2
       failures=$((failures + 1))
     fi
   fi
@@ -1185,7 +1247,9 @@ if [[ -n "$BINARY_PATH" ]]; then
   install_binary
 fi
 
-if [[ "$WITH_DISPLAY" -eq 1 ]]; then
+if [[ -n "$DISPLAY_BINARY" ]]; then
+  install_display_native
+elif [[ "$WITH_DISPLAY" -eq 1 ]]; then
   install_display_kiosk
 fi
 
