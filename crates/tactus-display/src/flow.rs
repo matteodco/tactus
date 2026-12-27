@@ -26,8 +26,6 @@ pub struct Flow {
     pub chips: Vec<Chip>,
     /// Home: the line under the BPM.
     pub tempo_sub: String,
-    /// Home, when tac•tus follows another clock: "Playing" / "Stopped".
-    pub transport_text: String,
     /// Home, when following: who starts and stops ("Start/Stop from RD-9").
     pub transport_why: String,
 }
@@ -155,7 +153,7 @@ pub fn flow(state: &AppState) -> Flow {
         },
     };
 
-    let (tempo_sub, transport_text, transport_why) = match t.direction {
+    let (tempo_sub, transport_why) = match t.direction {
         Direction::LinkToMidi => (
             if peers == 0 {
                 "Your tempo · no Link peers yet".to_string()
@@ -163,14 +161,12 @@ pub fn flow(state: &AppState) -> Flow {
                 format!("Your tempo · shared with {}", plural(peers, "Link peer"))
             },
             String::new(),
-            String::new(),
         ),
         Direction::MidiToLink => (
             input.as_ref().map_or_else(
                 || "No MIDI input selected".to_string(),
                 |name| format!("From {name} MIDI clock"),
             ),
-            if t.is_playing { "Playing" } else { "Stopped" }.to_string(),
             if t.start_stop_sync {
                 format!(
                     "Start/Stop from {}",
@@ -190,17 +186,11 @@ pub fn flow(state: &AppState) -> Flow {
                         if v > 0.0 { "+" } else { "" }
                     ))
                 ),
-                format!(
-                    "Deck {} {}",
-                    p.number,
-                    if p.playing { "playing" } else { "stopped" }
-                ),
-                "follows the deck".to_string(),
+                format!("Start/Stop follows deck {}", p.number),
             ),
             None => (
                 "Waiting for a deck".to_string(),
-                if t.is_playing { "Playing" } else { "Stopped" }.to_string(),
-                "follows the deck".to_string(),
+                "Start/Stop follows the deck".to_string(),
             ),
         },
     };
@@ -209,7 +199,6 @@ pub fn flow(state: &AppState) -> Flow {
         sentence,
         chips: vec![midi_chip, cv_chip, link_chip],
         tempo_sub,
-        transport_text,
         transport_why,
     }
 }
@@ -275,7 +264,7 @@ mod tests {
         assert_eq!(f.sentence, "Link → RD-9 · CV");
         assert_eq!(f.chips[0].name, "RD-9");
         assert_eq!(f.chips[1].detail, "Headphones");
-        assert!(f.transport_text.is_empty());
+        assert!(f.transport_why.is_empty());
     }
 
     #[test]
@@ -288,7 +277,6 @@ mod tests {
         assert_eq!(f.sentence, "RD-9 → Link · CV");
         assert_eq!(f.chips[0].kind, ChipKind::Off);
         assert_eq!(f.tempo_sub, "From RD-9 MIDI clock");
-        assert_eq!(f.transport_text, "Playing");
         assert_eq!(f.transport_why, "Start/Stop from RD-9");
     }
 

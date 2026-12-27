@@ -84,6 +84,8 @@ component Btn inherits Rectangle {
     in property <string> text;
     in property <bool> active;
     in property <bool> enabled: true;
+    // How faded a disabled button is (a read-only state display stays legible).
+    in property <float> disabled-opacity: 0.4;
     in property <color> accent: Palette.teal;
     in property <color> fg: Palette.text;
     in property <color> tint: Palette.surface;
@@ -98,7 +100,7 @@ component Btn inherits Rectangle {
     border-width: 1px;
     border-color: active ? accent : edge;
     background: touch.pressed && enabled ? tint.brighter(40%) : (active ? accent.with-alpha(0.16) : tint);
-    opacity: enabled ? 1.0 : 0.4;
+    opacity: enabled ? 1.0 : disabled-opacity;
     Text {
         // Sized to the button, so the label never decides the button's width.
         width: parent.width;
@@ -450,7 +452,6 @@ export component MainWindow inherits Window {
     in property <string> flow-sentence;
     in property <[OutChip]> out-chips;
     in property <string> tempo-sub;
-    in property <string> transport-text;
     in property <string> transport-why;
     in property <string> bpm-text: "--.-";
     in property <string> diag-label-1: "MIDI 10S";
@@ -525,7 +526,7 @@ export component MainWindow inherits Window {
 
     callback nudge(float);
     callback tap();
-    callback toggle-play();
+    callback set-play(bool);
     callback resync();
     callback set-direction(int); // 0 link_to_midi, 1 midi_to_link, 2 cdj_to_link
     callback set-cdj-follow(int);
@@ -828,45 +829,41 @@ export component MainWindow inherits Window {
             }
         }
 
-        // Transport: always here. Link: Play / Stop; following: who owns it.
-        if root.direction == 0: Btn {
+        // Transport: Play and Stop, the lit one is what is happening now. In
+        // MIDI In and CDJ they only show the state; the line below says who owns it.
+        HorizontalLayout {
             x: 14px;
             y: 254px;
             width: 520px;
-            height: 104px;
-            text: root.playing ? "■  Stop" : "▶  Play";
-            font-size: 22px;
-            fg: root.playing ? Palette.red : Palette.green;
-            tint: root.playing ? Palette.red.with-alpha(0.12) : Palette.green.with-alpha(0.12);
-            edge: root.playing ? Palette.red.with-alpha(0.6) : Palette.green.with-alpha(0.6);
-            clicked => { root.toggle-play(); }
-        }
-        if root.direction != 0: Rectangle {
-            x: 14px;
-            y: 254px;
-            width: 520px;
-            height: 104px;
-            border-radius: 12px;
-            background: Palette.card;
-            border-width: 1px;
-            border-color: Palette.border;
-            VerticalLayout {
-                alignment: center;
-                spacing: 4px;
-                Text {
-                    text: (root.playing ? "▶  " : "■  ") + root.transport-text;
-                    color: Palette.text;
-                    font-size: 20px;
-                    font-weight: 800;
-                    horizontal-alignment: center;
-                }
-                Text {
-                    text: root.transport-why;
-                    color: Palette.muted;
-                    font-size: 13px;
-                    horizontal-alignment: center;
-                }
+            height: root.direction == 0 ? 104px : 80px;
+            spacing: 8px;
+            Btn {
+                text: "▶  Play";
+                font-size: 22px;
+                active: root.playing;
+                accent: Palette.green;
+                enabled: root.direction == 0;
+                disabled-opacity: 0.8;
+                clicked => { root.set-play(true); }
             }
+            Btn {
+                text: "■  Stop";
+                font-size: 22px;
+                active: !root.playing;
+                accent: Palette.text;
+                enabled: root.direction == 0;
+                disabled-opacity: 0.8;
+                clicked => { root.set-play(false); }
+            }
+        }
+        if root.direction != 0: Text {
+            x: 14px;
+            y: 340px;
+            width: 520px;
+            text: root.transport-why;
+            color: Palette.muted;
+            font-size: 13px;
+            horizontal-alignment: center;
         }
         Btn {
             x: 548px;

@@ -313,7 +313,6 @@ fn apply_state(ui: &MainWindow, state: AppState, received: Instant) {
     let f = flow::flow(&state);
     ui.set_flow_sentence(f.sentence.into());
     ui.set_tempo_sub(f.tempo_sub.into());
-    ui.set_transport_text(f.transport_text.into());
     ui.set_transport_why(f.transport_why.into());
     let chips: Vec<OutChip> = f
         .chips
@@ -644,10 +643,11 @@ fn wire_play(ui: &MainWindow, ctx: &Ctx) {
         }
     });
     let c = ctx.clone();
-    ui.on_toggle_play(move || {
+    ui.on_set_play(move |play| {
         with_state(|s| {
-            if s.telemetry.direction == Direction::LinkToMidi {
-                c.send(&EngineCommand::SetLinkPlaying(!s.telemetry.is_playing));
+            // Play while playing (or Stop while stopped) does nothing.
+            if s.telemetry.direction == Direction::LinkToMidi && s.telemetry.is_playing != play {
+                c.send(&EngineCommand::SetLinkPlaying(play));
             }
         });
     });
