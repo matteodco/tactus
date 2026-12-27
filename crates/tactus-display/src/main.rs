@@ -888,22 +888,72 @@ fn refresh_stats(ctx: &Ctx) {
             KIND_NEUTRAL
         };
         ui.set_health_kind(kind);
-        ui.set_low_power(stats["undervoltage"].as_bool() == Some(true));
+        let low_power = stats["undervoltage"].as_bool();
+        ui.set_low_power(low_power == Some(true));
+
+        // System tab tiles.
+        ui.set_sys_cpu(
+            cpu.map_or_else(|| "--".to_string(), |c| format!("{}%", c.round()))
+                .into(),
+        );
+        ui.set_sys_cpu_kind(if cpu.is_some_and(|c| c >= CPU_WARN_PCT) {
+            KIND_WARN
+        } else {
+            KIND_NEUTRAL
+        });
+        ui.set_sys_temp(
+            temp.map_or_else(|| "--".to_string(), |t| format!("{}°C", t.round()))
+                .into(),
+        );
+        ui.set_sys_temp_kind(if temp.is_some_and(|t| t >= TEMP_HOT_C) {
+            KIND_BAD
+        } else if temp.is_some_and(|t| t >= TEMP_WARN_C) {
+            KIND_WARN
+        } else {
+            KIND_NEUTRAL
+        });
+        let (power, power_kind) = match low_power {
+            Some(true) => ("Low", KIND_BAD),
+            Some(false) => ("OK", KIND_NEUTRAL),
+            None => ("--", KIND_NEUTRAL),
+        };
+        ui.set_sys_power(power.into());
+        ui.set_sys_power_kind(power_kind);
+
         let ap = &stats["ap"];
         if !ap.is_object() {
             ui.set_ap_text(SharedString::new());
+            ui.set_ap_state(-1);
+            ui.set_ap_detail("Not managed by tac•tus".into());
         } else if ap["active"].as_bool() == Some(true) {
             let clients = ap["clients"].as_u64().unwrap_or(0);
             ui.set_ap_text(format!("AP {clients}").into());
             ui.set_ap_kind(if clients > 0 { KIND_LIVE } else { KIND_NEUTRAL });
+            ui.set_ap_state(1);
+            let who = match clients {
+                0 => "No phones yet".to_string(),
+                1 => "1 phone".to_string(),
+                n => format!("{n} phones"),
+            };
+            ui.set_ap_detail(format!("{who} · open tactus.local").into());
         } else {
             ui.set_ap_text("AP OFF".into());
             ui.set_ap_kind(KIND_BAD);
+            ui.set_ap_state(0);
+            ui.set_ap_detail("Access point is off".into());
+        }
+        if let Some(ssid) = ap["ssid"].as_str().filter(|s| !s.is_empty()) {
+            ui.set_ap_ssid(ssid.into());
         }
     });
 }
 
 fn refresh_system(ctx: &Ctx) {
+    ctx.http("GET", "/healthz", None, |ui, health| {
+        if let Some(v) = health.as_ref().and_then(|h| h["version"].as_str()) {
+            ui.set_version_text(format!("v{v}").into());
+        }
+    });
     ctx.http("GET", "/api/system", None, |ui, info| {
         let Some(info) = info else {
             return;

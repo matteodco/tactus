@@ -499,6 +499,16 @@ export component MainWindow inherits Window {
     in property <[CvCardItem]> cv-cards;
 
     // System tab.
+    in property <string> sys-cpu: "--";
+    in property <int> sys-cpu-kind;
+    in property <string> sys-temp: "--";
+    in property <int> sys-temp-kind;
+    in property <string> sys-power: "--";
+    in property <int> sys-power-kind;
+    in property <string> ap-ssid: "WiFi";
+    in property <string> ap-detail;
+    in property <int> ap-state: -1; // -1 unknown, 0 off, 1 on
+    in property <string> version-text;
     in property <bool> has-backlight;
     in property <bool> has-power;
     in property <float> brightness;
@@ -1177,49 +1187,156 @@ export component MainWindow inherits Window {
         y: 48px;
         width: 800px;
         height: 372px;
-        HorizontalLayout {
+        if root.low-power: Rectangle {
             x: 0;
             y: 0;
             width: 800px;
-            height: 330px;
+            height: 30px;
+            background: Palette.red.with-alpha(0.14);
+            Text {
+                x: 14px;
+                width: 772px;
+                height: 30px;
+                text: "⚡ Power supply too weak: the CPU slows down and the touchscreen may stop. Use 5.1 V / 2.5 A.";
+                color: #fca5a5;
+                font-size: 12px;
+                font-weight: 700;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Rectangle { y: 29px; height: 1px; background: Palette.red.with-alpha(0.5); }
+        }
+        HorizontalLayout {
+            x: 0;
+            y: root.low-power ? 30px : 0px;
+            width: 800px;
+            height: root.low-power ? 300px : 330px;
             padding: 14px;
+            padding-top: root.low-power ? 10px : 14px;
             spacing: 14px;
             VerticalLayout {
                 // Fixed column width: changing values never shift the layout.
                 width: 379px;
                 alignment: start;
                 spacing: 8px;
-                if root.has-backlight: HorizontalLayout {
-                    Title { text: "Brightness"; vertical-alignment: center; }
-                    Rectangle { }
-                    Text {
-                        text: root.brightness-text;
-                        color: Palette.teal;
-                        font-size: 14px;
-                        font-weight: 700;
-                        font-family: "DejaVu Sans Mono";
+                SectionLabel { text: "HEALTH"; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    height: 54px;
+                    for tile in [
+                        { label: "CPU", value: root.sys-cpu, kind: root.sys-cpu-kind },
+                        { label: "TEMP", value: root.sys-temp, kind: root.sys-temp-kind },
+                        { label: "POWER", value: root.sys-power, kind: root.sys-power-kind },
+                    ]: Rectangle {
+                        min-width: 0px;
+                        preferred-width: 10px;
+                        horizontal-stretch: 1;
+                        border-radius: 12px;
+                        background: tile.kind == 3 ? Palette.red.with-alpha(0.10) : tile.kind == 2 ? Palette.amber.with-alpha(0.10) : Palette.card;
+                        border-width: 1px;
+                        border-color: tile.kind == 3 ? Palette.red.with-alpha(0.5) : tile.kind == 2 ? Palette.amber.with-alpha(0.5) : Palette.border;
+                        VerticalLayout {
+                            padding-left: 10px;
+                            alignment: center;
+                            spacing: 2px;
+                            SectionLabel { text: tile.label; }
+                            Text {
+                                text: tile.value;
+                                color: tile.kind == 3 ? Palette.red : tile.kind == 2 ? Palette.amber : Palette.text;
+                                font-size: 19px;
+                                font-weight: 800;
+                            }
+                        }
                     }
                 }
-                if root.has-backlight: Slider {
-                    minimum: root.brightness-min;
-                    maximum: root.brightness-max;
-                    step: 1;
-                    value: root.brightness;
-                    moved(v) => { root.brightness-moved(v); }
-                    released(v) => { root.brightness-released(v); }
-                }
-                if root.has-backlight: Rectangle { height: 6px; }
-                if root.has-backlight: HorizontalLayout {
-                    Title { text: "Dim After"; vertical-alignment: center; }
-                    Rectangle { }
-                    Text {
-                        text: root.dim-after <= 0 ? "Off" : Math.mod(root.dim-after, 60) == 0 ? (root.dim-after / 60) + " min" : root.dim-after + " s";
-                        color: Palette.teal;
-                        font-size: 14px;
-                        font-weight: 700;
-                        font-family: "DejaVu Sans Mono";
+                Rectangle {
+                    height: 54px;
+                    border-radius: 12px;
+                    background: Palette.card;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: "WiFi “" + root.ap-ssid + "”"; color: Palette.text; font-size: 15px; font-weight: 700; }
+                            Text { text: root.ap-detail; color: Palette.muted; font-size: 12px; overflow: elide; }
+                        }
+                        Rectangle { }
+                        VerticalLayout {
+                            alignment: center;
+                            Pill {
+                                text: root.ap-state == 1 ? "ON" : root.ap-state == 0 ? "OFF" : "--";
+                                kind: root.ap-state == 1 ? 1 : root.ap-state == 0 ? 3 : 0;
+                            }
+                        }
                     }
                 }
+                if root.has-power: SectionLabel { text: "POWER"; }
+                if root.has-power: HorizontalLayout {
+                    spacing: 8px;
+                    height: 48px;
+                    Btn {
+                        text: root.armed == "reboot" ? "Tap to Reboot" : "Reboot";
+                        font-size: 15px;
+                        fg: Palette.amber;
+                        tint: root.armed == "reboot" ? Palette.amber.with-alpha(0.30) : Palette.amber.with-alpha(0.12);
+                        edge: Palette.amber.with-alpha(0.6);
+                        clicked => { root.power("reboot"); }
+                    }
+                    Btn {
+                        text: root.armed == "poweroff" ? "Tap to Shut Down" : "Shut Down";
+                        font-size: 15px;
+                        fg: Palette.red;
+                        tint: root.armed == "poweroff" ? Palette.red.with-alpha(0.30) : Palette.red.with-alpha(0.12);
+                        edge: Palette.red.with-alpha(0.6);
+                        clicked => { root.power("poweroff"); }
+                    }
+                }
+                if root.has-power: Sub { text: root.power-status != "" ? root.power-status : "Tap twice to confirm."; }
+            }
+            VerticalLayout {
+                // Fixed column width: changing values never shift the layout.
+                width: 379px;
+                alignment: start;
+                spacing: 8px;
+                SectionLabel { text: "SCREEN"; }
+                if root.has-backlight: Rectangle {
+                    height: 72px;
+                    border-radius: 12px;
+                    background: Palette.card;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    VerticalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        alignment: center;
+                        spacing: 6px;
+                        HorizontalLayout {
+                            Text { text: "Brightness"; color: Palette.text; font-size: 15px; font-weight: 700; }
+                            Rectangle { }
+                            Text {
+                                text: root.brightness-text;
+                                color: Palette.teal;
+                                font-size: 14px;
+                                font-weight: 700;
+                                font-family: "DejaVu Sans Mono";
+                            }
+                        }
+                        Slider {
+                            minimum: root.brightness-min;
+                            maximum: root.brightness-max;
+                            step: 1;
+                            value: root.brightness;
+                            moved(v) => { root.brightness-moved(v); }
+                            released(v) => { root.brightness-released(v); }
+                        }
+                    }
+                }
+                if root.has-backlight: Text { text: "Dim after"; color: Palette.text; font-size: 14px; font-weight: 700; }
                 if root.has-backlight: HorizontalLayout {
                     spacing: 6px;
                     height: 44px;
@@ -1238,43 +1355,14 @@ export component MainWindow inherits Window {
                     }
                 }
                 if root.has-backlight: Sub { text: "Touch the screen to wake it."; }
-                if !root.has-backlight && !root.has-power: Sub { text: "System controls are unavailable on this board."; }
-            }
-            VerticalLayout {
-                // Fixed column width: changing values never shift the layout.
-                width: 379px;
-                alignment: start;
-                spacing: 10px;
-                if root.has-power: Title { text: "Power"; }
-                if root.has-power: HorizontalLayout {
-                    spacing: 10px;
-                    height: 52px;
-                    Btn {
-                        text: root.armed == "reboot" ? "Tap to Reboot" : "Reboot";
-                        font-size: 15px;
-                        active: root.armed == "reboot";
-                        accent: Palette.amber;
-                        clicked => { root.power("reboot"); }
-                    }
-                    Btn {
-                        text: root.armed == "poweroff" ? "Tap to Shut Down" : "Shut Down";
-                        font-size: 15px;
-                        fg: Palette.red;
-                        active: root.armed == "poweroff";
-                        accent: Palette.red;
-                        edge: Palette.red.with-alpha(0.4);
-                        clicked => { root.power("poweroff"); }
-                    }
-                }
-                if root.has-power: Sub { text: "Tap twice to confirm."; }
-                if root.power-status != "": Sub { text: root.power-status; }
+                if !root.has-backlight: Sub { text: "No screen controls on this board."; }
             }
         }
         Text {
             x: 14px;
             y: 336px;
             width: 772px;
-            text: "tac•tus is an independent open-source project, not affiliated with Ableton AG. Ableton® and Link™ are trademarks of Ableton AG.";
+            text: (root.version-text != "" ? "tac•tus " + root.version-text + " · " : "") + "an independent open-source project, not affiliated with Ableton AG. Ableton® and Link™ are trademarks of Ableton AG.";
             color: Palette.muted;
             font-size: 10px;
             wrap: word-wrap;
