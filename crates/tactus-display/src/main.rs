@@ -123,6 +123,7 @@ struct App {
     cdj_rows: Vec<CdjRow>,
     cv_cards: Vec<CvCard>,
     chips: Vec<flow::Chip>,
+    tap: flow::TapTempo,
     offset_drag: Option<Instant>,
     cv_offset_drag: Option<Instant>,
     last_offset_send: Option<Instant>,
@@ -628,6 +629,17 @@ fn wire_play(ui: &MainWindow, ctx: &Ctx) {
                 c.send(&EngineCommand::SetLinkTempoManual(next.clamp(20.0, 300.0)));
             }
         });
+    });
+    let c = ctx.clone();
+    ui.on_tap(move || {
+        let bpm = APP.with_borrow_mut(|app| app.tap.tap(Instant::now()));
+        if let Some(bpm) = bpm {
+            with_state(|s| {
+                if s.telemetry.direction == Direction::LinkToMidi {
+                    c.send(&EngineCommand::SetLinkTempoManual(bpm.clamp(20.0, 300.0)));
+                }
+            });
+        }
     });
     let c = ctx.clone();
     ui.on_toggle_play(move || {

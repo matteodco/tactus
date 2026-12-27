@@ -524,6 +524,7 @@ export component MainWindow inherits Window {
     in property <bool> wake-layer;
 
     callback nudge(float);
+    callback tap();
     callback toggle-play();
     callback resync();
     callback set-direction(int); // 0 link_to_midi, 1 midi_to_link, 2 cdj_to_link
@@ -732,6 +733,7 @@ export component MainWindow inherits Window {
             height: 64px;
             spacing: 8px;
             Btn { text: "−"; font-size: 30px; clicked => { root.nudge(-0.5); } }
+            Btn { text: "TAP"; font-size: 18px; clicked => { root.tap(); } }
             Btn { text: "+"; font-size: 30px; clicked => { root.nudge(0.5); } }
         }
         if root.direction == 1: HorizontalLayout {

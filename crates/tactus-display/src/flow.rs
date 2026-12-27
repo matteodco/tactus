@@ -214,9 +214,41 @@ pub fn flow(state: &AppState) -> Flow {
     }
 }
 
+/// Tap tempo: BPM from the mean interval of recent taps, `None` until two
+/// taps fall within `MAX_GAP` of each other.
+#[derive(Debug, Default)]
+pub struct TapTempo {
+    taps: Vec<std::time::Instant>,
+}
+
+impl TapTempo {
+    const MAX_GAP: std::time::Duration = std::time::Duration::from_secs(2);
+    const MAX_TAPS: usize = 6;
+
+    pub fn tap(&mut self, now: std::time::Instant) -> Option<f64> {
+        if self
+            .taps
+            .last()
+            .is_some_and(|last| now.duration_since(*last) > Self::MAX_GAP)
+        {
+            self.taps.clear();
+        }
+        self.taps.push(now);
+        if self.taps.len() > Self::MAX_TAPS {
+            self.taps.remove(0);
+        }
+        let first = *self.taps.first()?;
+        let intervals = self.taps.len().checked_sub(1).filter(|n| *n > 0)?;
+        let span = now.duration_since(first).as_secs_f64();
+        let bpm = 60.0 * intervals as f64 / span;
+        Some((bpm * 10.0).round() / 10.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
     use tactus_protocol::MidiPortInfo;
 
     fn state(direction: Direction) -> AppState {
@@ -276,5 +308,15 @@ mod tests {
         let f = flow(&s);
         assert_eq!(f.chips[1].kind, ChipKind::Warn);
         assert_eq!(f.sentence, "Link → RD-9");
+    }
+
+    #[test]
+    fn tap_tempo_averages_and_resets_after_a_pause() {
+        let mut tap = TapTempo::default();
+        let t0 = Instant::now();
+        assert_eq!(tap.tap(t0), None);
+        assert_eq!(tap.tap(t0 + Duration::from_millis(500)), Some(120.0));
+        assert_eq!(tap.tap(t0 + Duration::from_millis(1000)), Some(120.0));
+        assert_eq!(tap.tap(t0 + Duration::from_millis(4000)), None);
     }
 }
