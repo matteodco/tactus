@@ -34,7 +34,7 @@ const OFFSET_SETTLE: Duration = Duration::from_millis(250);
 const BRIGHTNESS_THROTTLE: Duration = Duration::from_millis(60);
 const POWER_CONFIRM: Duration = Duration::from_secs(4);
 /// After waking, keep swallowing touches briefly so the waking tap presses nothing.
-const WAKE_SWALLOW: Duration = Duration::from_millis(700);
+const WAKE_SWALLOW: Duration = Duration::from_millis(400);
 const TEMP_WARN_C: f64 = 70.0;
 const TEMP_HOT_C: f64 = 80.0;
 const CPU_WARN_PCT: f64 = 90.0;
@@ -123,6 +123,8 @@ struct App {
     cdj_rows: Vec<CdjRow>,
     cv_cards: Vec<CvCard>,
     chips: Vec<flow::Chip>,
+    /// Set from the first wake touch until the wake layer goes away.
+    waking: bool,
     tap: flow::TapTempo,
     offset_drag: Option<Instant>,
     cv_offset_drag: Option<Instant>,
@@ -1041,7 +1043,16 @@ fn dim(ctx: &Ctx) {
 }
 
 fn wake(ctx: &Ctx) {
-    APP.with_borrow_mut(|app| app.dimmed = false);
+    // Only the first touch wakes. Later touches while the wake layer is still up
+    // must not restart the timer, or tapping again and again keeps the screen
+    // unresponsive for as long as the taps come faster than WAKE_SWALLOW.
+    let first = APP.with_borrow_mut(|app| {
+        app.dimmed = false;
+        !std::mem::replace(&mut app.waking, true)
+    });
+    if !first {
+        return;
+    }
     let c = ctx.clone();
     ctx.http(
         "POST",
@@ -1052,6 +1063,7 @@ fn wake(ctx: &Ctx) {
     let weak = ctx.ui.clone();
     TIMERS.with(|t| {
         t.wake.start(TimerMode::SingleShot, WAKE_SWALLOW, move || {
+            APP.with_borrow_mut(|app| app.waking = false);
             if let Some(ui) = weak.upgrade() {
                 ui.set_wake_layer(false);
             }
