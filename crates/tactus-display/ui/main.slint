@@ -20,6 +20,12 @@ export global Activity {
     callback touched();
 }
 
+export struct OutChip {
+    name: string,
+    detail: string,
+    kind: int, // 0 off, 1 ok, 2 warn
+}
+
 export struct CvCardItem {
     label: string,
     value: string,
@@ -441,6 +447,11 @@ export component MainWindow inherits Window {
     in property <int> ap-kind;
 
     // Play tab.
+    in property <string> flow-sentence;
+    in property <[OutChip]> out-chips;
+    in property <string> tempo-sub;
+    in property <string> transport-text;
+    in property <string> transport-why;
     in property <string> bpm-text: "--.-";
     in property <string> diag-label-1: "MIDI 10S";
     in property <string> diag-label-2: "FAST 1.5S";
@@ -503,6 +514,7 @@ export component MainWindow inherits Window {
     in property <bool> wake-layer;
 
     callback nudge(float);
+    callback tap();
     callback toggle-play();
     callback resync();
     callback set-direction(int); // 0 link_to_midi, 1 midi_to_link, 2 cdj_to_link
@@ -560,62 +572,168 @@ export component MainWindow inherits Window {
                 }
                 Text { text: "tus"; color: Palette.text; font-size: 21px; font-weight: 800; vertical-alignment: center; }
             }
-            Rectangle { }
+            Rectangle { width: 10px; }
+            Text {
+                horizontal-stretch: 1;
+                text: root.flow-sentence;
+                color: Palette.text;
+                font-size: 15px;
+                font-weight: 700;
+                vertical-alignment: center;
+                overflow: elide;
+            }
             HorizontalLayout {
                 horizontal-stretch: 0;
-                spacing: 6px;
+                spacing: 12px;
                 padding-top: 12px;
                 padding-bottom: 12px;
                 if root.low-power: Pill { text: "LOW POWER"; kind: 3; }
-                if root.health-text != "": Pill { text: root.health-text; kind: root.health-kind; }
-                if root.ap-text != "": Pill { text: root.ap-text; kind: root.ap-kind; }
-                Pill { text: root.direction == 0 ? "LINK → MIDI" : root.direction == 2 ? "CDJ → LINK" : "MIDI → LINK"; }
-                Pill { text: root.playing ? "PLAYING" : "STOPPED"; kind: root.playing ? 1 : 0; }
-                Pill { text: root.lock-text; kind: root.lock-kind; }
-                Pill { text: root.peers + " LINK"; kind: root.peers > 0 ? 4 : 0; }
-                Pill { text: root.conn-state == 1 ? "LIVE" : "RECONNECTING"; kind: root.conn-state == 1 ? 1 : 2; }
+                if root.health-text != "": Text {
+                    text: root.health-text;
+                    color: root.health-kind == 3 ? Palette.red : root.health-kind == 2 ? Palette.amber : Palette.muted;
+                    font-size: 12px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                if root.ap-text != "": Text {
+                    text: root.ap-text;
+                    color: root.ap-kind == 2 ? Palette.amber : Palette.muted;
+                    font-size: 12px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                if root.conn-state != 1: Pill { text: "RECONNECTING"; kind: 2; }
+                if root.conn-state == 1: Rectangle {
+                    width: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Palette.green; }
+                    }
+                }
             }
         }
     }
     Rectangle { x: 0; y: 47px; width: 800px; height: 1px; background: Palette.border; }
 
     // -------------------------------------------------------------- play tab
+    // Home: the source switch on top decides what the rest means; the layout
+    // never changes, only what each slot holds.
     if root.tab == 0: Rectangle {
         x: 0;
         y: 48px;
         width: 800px;
         height: 372px;
-        Text {
-            x: 14px;
-            y: 70px;
-            width: 504px;
-            height: 72px;
-            text: root.bpm-text;
-            color: Palette.text;
-            font-size: 54px;
-            font-weight: 800;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
-        Text { x: 362px; y: 104px; text: "BPM"; color: Palette.muted; font-size: 16px; font-weight: 700; letter-spacing: 1px; }
 
-        if root.link-to-midi: HorizontalLayout {
+        // Source → outputs.
+        HorizontalLayout {
             x: 14px;
-            y: 148px;
-            width: 504px;
+            y: 12px;
+            width: 772px;
             height: 52px;
             spacing: 10px;
+            Text {
+                width: 58px;
+                text: "SOURCE";
+                color: Palette.muted;
+                font-size: 11px;
+                font-weight: 700;
+                letter-spacing: 1.2px;
+                vertical-alignment: center;
+            }
+            HorizontalLayout {
+                width: 324px;
+                spacing: 6px;
+                Btn { text: "Link"; font-size: 15px; active: root.direction == 0; clicked => { root.set-direction(0); } }
+                Btn { text: "MIDI In"; font-size: 15px; active: root.direction == 1; clicked => { root.set-direction(1); } }
+                Btn { text: "CDJ"; font-size: 15px; active: root.direction == 2; clicked => { root.set-direction(2); } }
+            }
+            Text { width: 20px; text: "→"; color: Palette.muted; font-size: 20px; horizontal-alignment: center; vertical-alignment: center; }
+            for chip in root.out-chips: Rectangle {
+                min-width: 0px;
+                preferred-width: 10px;
+                horizontal-stretch: 1;
+                border-radius: 10px;
+                background: Palette.card;
+                border-width: 1px;
+                border-color: Palette.border;
+                VerticalLayout {
+                    padding-left: 10px;
+                    padding-right: 8px;
+                    alignment: center;
+                    spacing: 2px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 7px;
+                                height: 7px;
+                                border-radius: 3.5px;
+                                background: chip.kind == 1 ? Palette.green : chip.kind == 2 ? Palette.amber : #5b6478;
+                            }
+                        }
+                        Text { text: chip.name; color: Palette.text; font-size: 13px; font-weight: 700; overflow: elide; }
+                    }
+                    Text { text: chip.detail; color: Palette.muted; font-size: 11px; overflow: elide; }
+                }
+                property <int> target: chip.name == "Link" ? 1 : chip.name == "CV" ? 3 : 2;
+                TouchArea {
+                    clicked => {
+                        root.tab = target;
+                        root.tab-shown(target);
+                    }
+                }
+            }
+        }
+
+        // Tempo.
+        Text {
+            x: 14px;
+            y: 76px;
+            width: 230px;
+            height: 70px;
+            text: root.bpm-text;
+            color: Palette.text;
+            font-size: 58px;
+            font-weight: 800;
+            vertical-alignment: center;
+        }
+        Text { x: 244px; y: 104px; text: "BPM"; color: Palette.muted; font-size: 15px; font-weight: 700; letter-spacing: 1px; }
+        HorizontalLayout {
+            x: 14px;
+            y: 140px;
+            width: 290px;
+            height: 26px;
+            spacing: 8px;
+            if root.direction != 0: Pill { text: root.lock-text; kind: root.lock-kind; }
+            Text {
+                horizontal-stretch: 1;
+                text: root.tempo-sub;
+                color: Palette.muted;
+                font-size: 13px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        if root.direction == 0: HorizontalLayout {
+            x: 316px;
+            y: 84px;
+            width: 470px;
+            height: 64px;
+            spacing: 8px;
             Btn { text: "-1"; clicked => { root.nudge(-1.0); } }
             Btn { text: "-0.5"; clicked => { root.nudge(-0.5); } }
+            Btn { text: "TAP"; font-size: 17px; clicked => { root.tap(); } }
             Btn { text: "+0.5"; clicked => { root.nudge(0.5); } }
             Btn { text: "+1"; clicked => { root.nudge(1.0); } }
         }
-        if !root.link-to-midi: HorizontalLayout {
-            x: 14px;
-            y: 148px;
-            width: 504px;
-            height: 52px;
-            spacing: 10px;
+        if root.direction == 1: HorizontalLayout {
+            x: 316px;
+            y: 84px;
+            width: 470px;
+            height: 64px;
+            spacing: 8px;
             for cell in [
                 { label: root.diag-label-1, value: root.diag-long },
                 { label: root.diag-label-2, value: root.diag-fast },
@@ -643,13 +761,32 @@ export component MainWindow inherits Window {
                 }
             }
         }
+        if root.direction == 2: VerticalLayout {
+            x: 316px;
+            y: 78px;
+            width: 470px;
+            height: 76px;
+            spacing: 6px;
+            SectionLabel { text: "FOLLOW DECK"; }
+            HorizontalLayout {
+                spacing: 6px;
+                height: 52px;
+                for n in [0, 1, 2, 3, 4]: Btn {
+                    text: n == 0 ? "Master" : "" + n;
+                    font-size: 15px;
+                    active: root.cdj-follow == n;
+                    clicked => { root.set-cdj-follow(n); }
+                }
+            }
+        }
 
+        // Bar.
         HorizontalLayout {
             x: 14px;
-            y: 216px;
-            width: 504px;
-            height: 52px;
-            spacing: root.beat-count > 8 ? 4px : 10px;
+            y: 176px;
+            width: 772px;
+            height: 44px;
+            spacing: root.beat-count > 8 ? 4px : 8px;
             for i in root.beat-count: Rectangle {
                 border-radius: 10px;
                 border-width: 1px;
@@ -665,12 +802,11 @@ export component MainWindow inherits Window {
                 }
             }
         }
-
         // The fill width is set in whole pixels so frames where it does not move draw nothing.
         Rectangle {
             x: 14px;
-            y: 284px;
-            width: 504px;
+            y: 230px;
+            width: 772px;
             height: 6px;
             border-radius: 3px;
             background: Palette.surface;
@@ -684,24 +820,52 @@ export component MainWindow inherits Window {
             }
         }
 
-        if root.link-to-midi: Btn {
-            x: 536px;
-            y: 12px;
-            width: 250px;
-            height: 167px;
-            text: root.playing ? "Stop" : "Play";
-            font-size: 20px;
-            fg: root.playing ? Palette.red : Palette.teal;
-            tint: root.playing ? Palette.red.with-alpha(0.12) : Palette.teal.with-alpha(0.12);
-            edge: root.playing ? Palette.red.with-alpha(0.6) : Palette.teal.with-alpha(0.6);
+        // Transport: always here. Link: Play / Stop; following: who owns it.
+        if root.direction == 0: Btn {
+            x: 14px;
+            y: 254px;
+            width: 520px;
+            height: 104px;
+            text: root.playing ? "■  Stop" : "▶  Play";
+            font-size: 22px;
+            fg: root.playing ? Palette.red : Palette.green;
+            tint: root.playing ? Palette.red.with-alpha(0.12) : Palette.green.with-alpha(0.12);
+            edge: root.playing ? Palette.red.with-alpha(0.6) : Palette.green.with-alpha(0.6);
             clicked => { root.toggle-play(); }
         }
+        if root.direction != 0: Rectangle {
+            x: 14px;
+            y: 254px;
+            width: 520px;
+            height: 104px;
+            border-radius: 12px;
+            background: Palette.card;
+            border-width: 1px;
+            border-color: Palette.border;
+            VerticalLayout {
+                alignment: center;
+                spacing: 4px;
+                Text {
+                    text: (root.playing ? "▶  " : "■  ") + root.transport-text;
+                    color: Palette.text;
+                    font-size: 20px;
+                    font-weight: 800;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: root.transport-why;
+                    color: Palette.muted;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                }
+            }
+        }
         Btn {
-            x: 536px;
-            y: 193px;
-            width: 250px;
-            height: 167px;
-            text: root.resync-confirmed ? "Resync Sent" : "Resync Downbeat";
+            x: 548px;
+            y: 254px;
+            width: 238px;
+            height: 104px;
+            text: root.resync-confirmed ? "Resync Sent" : "Resync";
             font-size: 20px;
             fg: Palette.amber;
             tint: root.resync-confirmed ? Palette.amber.with-alpha(0.30) : Palette.amber.with-alpha(0.14);
@@ -723,14 +887,6 @@ export component MainWindow inherits Window {
             width: 379px;
             alignment: start;
             spacing: 8px;
-            SectionLabel { text: "DIRECTION"; }
-            HorizontalLayout {
-                spacing: 8px;
-                height: 44px;
-                Btn { text: "Link → MIDI"; font-size: 14px; active: root.direction == 0; clicked => { root.set-direction(0); } }
-                Btn { text: "MIDI → Link"; font-size: 14px; active: root.direction == 1; clicked => { root.set-direction(1); } }
-                Btn { text: "CDJ → Link"; font-size: 14px; active: root.direction == 2; clicked => { root.set-direction(2); } }
-            }
             SectionLabel { text: "BAR QUANTUM"; }
             HorizontalLayout {
                 spacing: 8px;

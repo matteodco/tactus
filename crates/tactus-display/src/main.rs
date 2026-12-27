@@ -5,6 +5,7 @@
 //!
 //! Usage: `tactus-display [HOST:PORT]` (default `127.0.0.1:80`).
 
+mod flow;
 mod net;
 mod phase;
 mod ports;
@@ -121,6 +122,8 @@ struct App {
     output_rows: Vec<ports::Row>,
     cdj_rows: Vec<CdjRow>,
     cv_cards: Vec<CvCard>,
+    chips: Vec<flow::Chip>,
+    tap: flow::TapTempo,
     offset_drag: Option<Instant>,
     cv_offset_drag: Option<Instant>,
     last_offset_send: Option<Instant>,
@@ -304,7 +307,26 @@ fn apply_state(ui: &MainWindow, state: AppState, received: Instant) {
     ui.set_lock_text(lock.into());
     ui.set_lock_kind(kind);
 
-    // Play.
+    // Home.
+    let f = flow::flow(&state);
+    ui.set_flow_sentence(f.sentence.into());
+    ui.set_tempo_sub(f.tempo_sub.into());
+    ui.set_transport_text(f.transport_text.into());
+    ui.set_transport_why(f.transport_why.into());
+    let chips: Vec<OutChip> = f
+        .chips
+        .iter()
+        .map(|c| OutChip {
+            name: c.name.as_str().into(),
+            detail: c.detail.as_str().into(),
+            kind: c.kind as i32,
+        })
+        .collect();
+    let chips_changed = APP.with_borrow(|app| app.chips != f.chips);
+    if chips_changed {
+        ui.set_out_chips(ModelRc::new(VecModel::from(chips)));
+        APP.with_borrow_mut(|app| app.chips = f.chips);
+    }
     ui.set_bpm_text(format!("{:.1}", t.bpm_link).into());
     let opt = |v: Option<f64>| v.map_or_else(|| "--.--".to_string(), |v| format!("{v:.2}"));
     if is_cdj {
@@ -606,6 +628,17 @@ fn wire_play(ui: &MainWindow, ctx: &Ctx) {
                 c.send(&EngineCommand::SetLinkTempoManual(next.clamp(20.0, 300.0)));
             }
         });
+    });
+    let c = ctx.clone();
+    ui.on_tap(move || {
+        let bpm = APP.with_borrow_mut(|app| app.tap.tap(Instant::now()));
+        if let Some(bpm) = bpm {
+            with_state(|s| {
+                if s.telemetry.direction == Direction::LinkToMidi {
+                    c.send(&EngineCommand::SetLinkTempoManual(bpm.clamp(20.0, 300.0)));
+                }
+            });
+        }
     });
     let c = ctx.clone();
     ui.on_toggle_play(move || {
