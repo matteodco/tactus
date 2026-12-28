@@ -19,6 +19,8 @@ WIFI_COUNTRY="${TACTUS_WIFI_COUNTRY:-}"
 NOPASSWD_SUDO=0
 NO_TRIM=0
 WITH_DISPLAY=0
+NATIVE_DISPLAY=0
+DISPLAY_BINARY=""
 STAGE_ONLY=0
 ROLLBACK_AP=0
 FORCE_AP=0
@@ -50,6 +52,9 @@ Options:
   --country CC            2-letter uppercase ISO WiFi country code (e.g. IT, US, DE)
   --nopasswd-sudo         Configure passwordless sudo for the SSH user
   --with-display          Also set up the local touchscreen kiosk (cage + Chromium on /display)
+  --native-display        Set up the touchscreen with the native tactus-display UI instead of
+                          Chromium: cross-compiles it with system/scripts/build-display.sh
+  --display-binary FILE   Prebuilt tactus-display binary to install (implies --native-display)
   --no-trim               Keep GUI/PipeWire/extra services untouched
   --stage-only            Stage configs & tactusd without switching wlan0 to AP mode
   --rollback-ap           Restore wlan0 to NetworkManager and stop tactus-ap.service
@@ -122,6 +127,15 @@ while [[ $# -gt 0 ]]; do
       WITH_DISPLAY=1
       shift
       ;;
+    --native-display)
+      NATIVE_DISPLAY=1
+      shift
+      ;;
+    --display-binary)
+      DISPLAY_BINARY="${2:?--display-binary requires a file path}"
+      NATIVE_DISPLAY=1
+      shift 2
+      ;;
     --no-trim)
       NO_TRIM=1
       shift
@@ -165,6 +179,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -n "$SSH_TARGET" ]] || die "--ssh <user@host> is required (run provision-sbc.sh --help)"
+
+if [[ -n "$DISPLAY_BINARY" && ! -f "$DISPLAY_BINARY" ]]; then
+  die "tactus-display binary not found: $DISPLAY_BINARY"
+fi
 
 if [[ -n "$SSH_IDENTITY" && ! -f "$SSH_IDENTITY" ]]; then
   die "SSH identity file not found: $SSH_IDENTITY"
@@ -224,7 +242,14 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   log "  binary     : ${planned_bin}"
   log "  hostname   : ${TARGET_HOSTNAME}"
   log "  ap_mode    : ${planned_ap}"
-  log "  display    : $([[ "$WITH_DISPLAY" -eq 1 ]] && echo "kiosk (--with-display)" || echo "none")"
+  if [[ "$NATIVE_DISPLAY" -eq 1 ]]; then
+    planned_display="native tactus-display (${DISPLAY_BINARY:-built by build-display.sh})"
+  elif [[ "$WITH_DISPLAY" -eq 1 ]]; then
+    planned_display="kiosk (--with-display)"
+  else
+    planned_display="none"
+  fi
+  log "  display    : ${planned_display}"
   exit 0
 fi
 
@@ -338,6 +363,16 @@ if [[ "$ROLLBACK_AP" -eq 0 ]]; then
     BINARY_PATH="${REPO_ROOT}/target/${BASE_TRIPLE}/release/tactusd"
   fi
   [[ -f "$BINARY_PATH" ]] || die "tactusd binary not found: $BINARY_PATH"
+
+  prebuilt_display="${REPO_ROOT}/target/display/${BASE_TRIPLE}/release/tactus-display"
+  if [[ "$NATIVE_DISPLAY" -eq 1 && -z "$DISPLAY_BINARY" && "$SKIP_BUILD" -eq 1 && -f "$prebuilt_display" ]]; then
+    DISPLAY_BINARY="$prebuilt_display"
+  fi
+  if [[ "$NATIVE_DISPLAY" -eq 1 && -z "$DISPLAY_BINARY" ]]; then
+    log "Cross-compiling tactus-display (${ZIGBUILD_TARGET})..."
+    DISPLAY_BINARY="$("${SCRIPT_DIR}/build-display.sh" --target "$ZIGBUILD_TARGET" | tail -n 1)"
+    [[ -f "$DISPLAY_BINARY" ]] || die "build-display.sh did not produce a binary"
+  fi
 fi
 
 REMOTE_STAGE="/tmp/tactus-sbc-provision"
@@ -360,6 +395,9 @@ COPYFILE_DISABLE=1 tar "${TAR_ARGS[@]}" -C "$REPO_ROOT" -cf - Cargo.toml system 
 
 if [[ "$ROLLBACK_AP" -eq 0 ]]; then
   "${SSH_BASE[@]}" "$SSH_TARGET" "cat > ${REMOTE_STAGE}/tactusd && chmod 0755 ${REMOTE_STAGE}/tactusd" < "$BINARY_PATH"
+  if [[ "$NATIVE_DISPLAY" -eq 1 ]]; then
+    "${SSH_BASE[@]}" "$SSH_TARGET" "cat > ${REMOTE_STAGE}/tactus-display && chmod 0755 ${REMOTE_STAGE}/tactus-display" < "$DISPLAY_BINARY"
+  fi
 fi
 
 prov_args=()
@@ -370,7 +408,11 @@ if [[ "$ROLLBACK_AP" -eq 1 ]]; then
 else
   prov_args+=(--factory --hostname "$TARGET_HOSTNAME" --binary "${REMOTE_STAGE}/tactusd")
   [[ "$NO_TRIM" -eq 1 ]] && prov_args+=(--no-trim)
-  [[ "$WITH_DISPLAY" -eq 1 ]] && prov_args+=(--with-display)
+  if [[ "$NATIVE_DISPLAY" -eq 1 ]]; then
+    prov_args+=(--display-binary "${REMOTE_STAGE}/tactus-display")
+  elif [[ "$WITH_DISPLAY" -eq 1 ]]; then
+    prov_args+=(--with-display)
+  fi
   if [[ "$NOPASSWD_SUDO" -eq 1 ]]; then
     prov_args+=(--nopasswd-sudo)
     sudo_user="${SSH_USER:-$REMOTE_USER}"

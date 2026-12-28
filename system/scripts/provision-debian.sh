@@ -547,6 +547,16 @@ install_system_files() {
 
   install -m 0644 "${SYSTEM_DIR}/dnsmasq/tactus-ap.conf" /etc/dnsmasq.d/tactus-ap.conf
 
+  # Wired link-local fallback for Pro DJ Link on a bare switch (see the file's header).
+  if [[ -d /etc/NetworkManager ]]; then
+    install -d -m 0755 /etc/NetworkManager/conf.d
+    install -m 0644 "${SYSTEM_DIR}/NetworkManager/90-tactus-wired-link-local.conf" \
+      /etc/NetworkManager/conf.d/90-tactus-wired-link-local.conf
+    if systemctl is-active --quiet NetworkManager.service; then
+      nmcli general reload conf 2>/dev/null || true
+    fi
+  fi
+
   # Local-display Shut Down / Reboot: let 'tactus' call logind power actions (polkit picks up
   # new rules automatically). Skipped on images without polkit.
   if [[ -d /etc/polkit-1/rules.d ]]; then

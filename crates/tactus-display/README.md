@@ -25,9 +25,18 @@ so the main workspace checks do not build it. It links against the board's
 `libinput`, `libxkbcommon`, `libudev` and `fontconfig`.
 
 Cross-compiling from macOS or Linux with `cargo-zigbuild` needs those libraries for
-the target. Copy them from the board into a directory (`SYSROOT/lib`), add
-unversioned `.so` symlinks, and write minimal `pkg-config` files (`SYSROOT/pc`,
-for `libinput`, `libudev`, `xkbcommon` and `fontconfig`):
+the target. `system/scripts/build-display.sh` does everything: on the first run it
+downloads them (and their dependencies) from Debian into `target/display-sysroot/`
+with `system/scripts/display-sysroot.py`, so no board is needed, then builds:
+
+```bash
+./system/scripts/build-display.sh                                          # arm64 (Pi 3/4/5, Zero 2 W)
+./system/scripts/build-display.sh --target arm-unknown-linux-gnueabihf.2.36  # armhf
+# -> target/display/<triple>/release/tactus-display
+```
+
+It needs `python3`, `cargo-zigbuild` and the Rust target (`rustup target add
+aarch64-unknown-linux-gnu`). The build is equivalent to:
 
 ```bash
 PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_PATH=$SYSROOT/pc PKG_CONFIG_LIBDIR=$SYSROOT/pc \
@@ -42,6 +51,15 @@ On the board itself (or in a Debian arm64 container) a plain `cargo build --rele
 works after `apt install libinput-dev libxkbcommon-dev libudev-dev libfontconfig-dev`.
 
 ## Install
+
+From your computer, `provision-sbc.sh --native-display` builds and installs it with
+the rest of tac•tus (or pass `--display-binary FILE` to install a prebuilt one):
+
+```bash
+./system/scripts/provision-sbc.sh --ssh pi@<board>.local --native-display
+```
+
+On the board itself:
 
 ```bash
 sudo ./system/scripts/provision-debian.sh --display-binary /path/to/tactus-display

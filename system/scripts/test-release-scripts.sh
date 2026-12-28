@@ -234,6 +234,11 @@ grep -q 'display    : none' <<<"$sbc_arm64" || fail "provision-sbc.sh dry-run sh
 sbc_display="$("${SCRIPT_DIR}/provision-sbc.sh" --ssh pi@pi3b.local --target aarch64-unknown-linux-gnu.2.36 --with-display --dry-run)"
 grep -q 'kiosk (--with-display)' <<<"$sbc_display" || fail "provision-sbc.sh dry-run missing --with-display kiosk plan"
 grep -q -- '--with-display' "${SCRIPT_DIR}/provision-debian.sh" || fail "provision-debian.sh missing --with-display"
+sbc_native="$("${SCRIPT_DIR}/provision-sbc.sh" --ssh pi@pi3b.local --target aarch64-unknown-linux-gnu.2.36 --native-display --dry-run)"
+grep -q 'native tactus-display (built by build-display.sh)' <<<"$sbc_native" || fail "provision-sbc.sh dry-run missing --native-display plan"
+grep -q -- '--display-binary' "${SCRIPT_DIR}/provision-debian.sh" || fail "provision-debian.sh missing --display-binary"
+"${SCRIPT_DIR}/build-display.sh" --help >/dev/null || fail "build-display.sh --help failed"
+python3 "${SCRIPT_DIR}/display-sysroot.py" --help >/dev/null || fail "display-sysroot.py --help failed"
 
 sbc_amd64="$("${SCRIPT_DIR}/provision-sbc.sh" --ssh user@minipc.local --target x86_64-unknown-linux-gnu.2.36 --dry-run)"
 grep -q 'target/x86_64-unknown-linux-gnu/release/tactusd' <<<"$sbc_amd64" || fail "provision-sbc.sh dry-run did not resolve amd64 binary path"
