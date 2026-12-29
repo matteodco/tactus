@@ -90,14 +90,34 @@ struct IfaceInfo {
     mac: [u8; 6],
 }
 
-/// Look up `name` with `getifaddrs(3)`.
-fn interface_info(name: &str) -> Option<IfaceInfo> {
+/// An interface IPv4 `(address, netmask)` pair.
+type AddrMask = (Ipv4Addr, Ipv4Addr);
+
+/// Pick the address to announce from the interface's IPv4 `(address, netmask)` pairs: the
+/// first one sharing a subnet with a device we hear (a board with both a DHCP and a
+/// 169.254.x.x address must speak on the CDJs' subnet), otherwise the first one.
+fn pick_address(addrs: &[AddrMask], peers: &[Ipv4Addr]) -> Option<AddrMask> {
+    let same_subnet = |(ip, mask): &AddrMask| {
+        let (ip, mask) = (u32::from(*ip), u32::from(*mask));
+        peers
+            .iter()
+            .any(|&peer| u32::from(peer) & mask == ip & mask)
+    };
+    addrs
+        .iter()
+        .find(|a| same_subnet(a))
+        .or_else(|| addrs.first())
+        .copied()
+}
+
+/// Look up `name` with `getifaddrs(3)`: its IPv4 `(address, netmask)` pairs and its MAC.
+fn interface_addrs(name: &str) -> Option<(Vec<AddrMask>, [u8; 6])> {
     let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
     // SAFETY: `getifaddrs` fills `ifap` with a list we free with `freeifaddrs` below.
     if unsafe { libc::getifaddrs(&mut ifap) } != 0 {
         return None;
     }
-    let mut ip_mask: Option<(Ipv4Addr, Ipv4Addr)> = None;
+    let mut addrs: Vec<AddrMask> = Vec::new();
     let mut mac = [0u8; 6];
     let mut cur = ifap;
     while !cur.is_null() {
@@ -114,7 +134,7 @@ fn interface_info(name: &str) -> Option<IfaceInfo> {
         }
         // SAFETY: `ifa_addr` is non-null and points to a `sockaddr` of `sa_family`.
         let family = i32::from(unsafe { (*ifa.ifa_addr).sa_family });
-        if family == libc::AF_INET && ip_mask.is_none() {
+        if family == libc::AF_INET {
             // SAFETY: AF_INET addresses are `sockaddr_in`; netmask has the same family.
             let addr = unsafe { &*ifa.ifa_addr.cast::<libc::sockaddr_in>() };
             let ip = Ipv4Addr::from(u32::from_be(addr.sin_addr.s_addr));
@@ -125,7 +145,7 @@ fn interface_info(name: &str) -> Option<IfaceInfo> {
                 let m = unsafe { &*ifa.ifa_netmask.cast::<libc::sockaddr_in>() };
                 Ipv4Addr::from(u32::from_be(m.sin_addr.s_addr))
             };
-            ip_mask = Some((ip, mask));
+            addrs.push((ip, mask));
         }
         #[cfg(target_os = "linux")]
         if family == libc::AF_PACKET {
@@ -150,11 +170,7 @@ fn interface_info(name: &str) -> Option<IfaceInfo> {
     }
     // SAFETY: `ifap` came from a successful `getifaddrs`.
     unsafe { libc::freeifaddrs(ifap) };
-    ip_mask.map(|(ip, mask)| IfaceInfo {
-        ip,
-        broadcast: Ipv4Addr::from(u32::from(ip) | !u32::from(mask)),
-        mac,
-    })
+    (!addrs.is_empty()).then_some((addrs, mac))
 }
 
 struct Sockets {
@@ -256,12 +272,24 @@ impl Task {
     }
 
     async fn keep_alive(&mut self, sockets: Option<&Sockets>) {
-        self.iface = interface_info(&self.config.interface);
-        let own_ip = self.iface.map(|i| i.ip);
         let number = self.config.device_number;
-        self.tracker.set_own_identity(Some(number), own_ip);
+        let found = interface_addrs(&self.config.interface);
+        let own_ips: Vec<Ipv4Addr> = found
+            .as_ref()
+            .map(|(addrs, _)| addrs.iter().map(|&(ip, _)| ip).collect())
+            .unwrap_or_default();
+        self.tracker.set_own_identity(Some(number), &own_ips);
+        let peers: Vec<Ipv4Addr> = self.tracker.peer_ips().collect();
+        self.iface = found.and_then(|(addrs, mac)| {
+            let (ip, mask) = pick_address(&addrs, &peers)?;
+            Some(IfaceInfo {
+                ip,
+                broadcast: Ipv4Addr::from(u32::from(ip) | !u32::from(mask)),
+                mac,
+            })
+        });
 
-        if let Some(owner) = self.tracker.number_conflict(number, own_ip) {
+        if let Some(owner) = self.tracker.number_conflict(number) {
             if self.conflict.is_none() {
                 let msg = format!(
                     "device number {number} is already used by {owner}; virtual CDJ stopped"
@@ -442,4 +470,29 @@ async fn run(
         }
     }
     log_info!("Pro DJ Link task stopped");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pick_address;
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn announces_on_the_cdjs_subnet() {
+        let dhcp = (
+            Ipv4Addr::new(192, 168, 2, 2),
+            Ipv4Addr::new(255, 255, 255, 0),
+        );
+        let ll = (
+            Ipv4Addr::new(169, 254, 116, 238),
+            Ipv4Addr::new(255, 255, 0, 0),
+        );
+        let addrs = [dhcp, ll];
+        let cdj_ll = [Ipv4Addr::new(169, 254, 133, 153)];
+        let cdj_dhcp = [Ipv4Addr::new(192, 168, 2, 3)];
+        assert_eq!(pick_address(&addrs, &cdj_ll), Some(ll));
+        assert_eq!(pick_address(&addrs, &cdj_dhcp), Some(dhcp));
+        assert_eq!(pick_address(&addrs, &[]), Some(dhcp), "no peers: first");
+        assert_eq!(pick_address(&[], &cdj_ll), None);
+    }
 }

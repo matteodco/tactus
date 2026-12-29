@@ -547,13 +547,16 @@ install_system_files() {
 
   install -m 0644 "${SYSTEM_DIR}/dnsmasq/tactus-ap.conf" /etc/dnsmasq.d/tactus-ap.conf
 
-  # Wired link-local fallback for Pro DJ Link on a bare switch (see the file's header).
+  # Wired profile for Pro DJ Link: 169.254.x.x link-local plus DHCP (see the file's header).
+  # Loaded now, used from the next link-up or reboot, so an SSH session over Ethernet
+  # is not cut mid-provisioning.
   if [[ -d /etc/NetworkManager ]]; then
-    install -d -m 0755 /etc/NetworkManager/conf.d
-    install -m 0644 "${SYSTEM_DIR}/NetworkManager/90-tactus-wired-link-local.conf" \
-      /etc/NetworkManager/conf.d/90-tactus-wired-link-local.conf
+    install -d -m 0700 /etc/NetworkManager/system-connections
+    install -m 0600 "${SYSTEM_DIR}/NetworkManager/tactus-wired.nmconnection" \
+      /etc/NetworkManager/system-connections/tactus-wired.nmconnection
+    rm -f /etc/NetworkManager/conf.d/90-tactus-wired-link-local.conf
     if systemctl is-active --quiet NetworkManager.service; then
-      nmcli general reload conf 2>/dev/null || true
+      nmcli connection reload 2>/dev/null || true
     fi
   fi
 

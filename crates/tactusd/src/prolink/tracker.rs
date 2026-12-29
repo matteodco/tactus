@@ -67,7 +67,7 @@ pub struct Tracker {
     followed: Option<u8>,
     followed_playing: bool,
     own_number: Option<u8>,
-    own_ip: Option<Ipv4Addr>,
+    own_ips: Vec<Ipv4Addr>,
 }
 
 impl Tracker {
@@ -85,10 +85,16 @@ impl Tracker {
         self.follow_player = follow_player;
     }
 
-    /// Our own announced identity, so our keep-alives echoing back are ignored.
-    pub fn set_own_identity(&mut self, number: Option<u8>, ip: Option<Ipv4Addr>) {
+    /// Our own number and every address of our interface, so our keep-alives echoing back
+    /// are ignored even when the interface has several addresses (DHCP + link-local).
+    pub fn set_own_identity(&mut self, number: Option<u8>, ips: &[Ipv4Addr]) {
         self.own_number = number;
-        self.own_ip = ip;
+        ips.clone_into(&mut self.own_ips);
+    }
+
+    /// IPv4 addresses of the devices seen, excluding ourselves.
+    pub fn peer_ips(&self) -> impl Iterator<Item = Ipv4Addr> + '_ {
+        self.devices.values().filter_map(|dev| dev.ip)
     }
 
     /// Player currently followed, if any.
@@ -103,17 +109,17 @@ impl Tracker {
         self.devices.len()
     }
 
-    /// Return the name of another device announcing `number` from a different IP, if any.
+    /// Return the name of another device announcing `number` from an IP that is not ours.
     #[must_use]
-    pub fn number_conflict(&self, number: u8, own_ip: Option<Ipv4Addr>) -> Option<String> {
+    pub fn number_conflict(&self, number: u8) -> Option<String> {
         self.devices
             .get(&number)
-            .filter(|dev| dev.ip.is_some() && dev.ip != own_ip)
+            .filter(|dev| dev.ip.is_some_and(|ip| !self.own_ips.contains(&ip)))
             .map(|dev| dev.name.clone())
     }
 
     fn is_self(&self, number: u8, ip: Option<Ipv4Addr>) -> bool {
-        ip.is_some() && ip == self.own_ip && Some(number) == self.own_number
+        ip.is_some_and(|ip| self.own_ips.contains(&ip)) && Some(number) == self.own_number
     }
 
     fn device(&mut self, number: u8, name: &str, now_ns: i64) -> &mut Device {
@@ -339,9 +345,17 @@ mod tests {
     #[test]
     fn fixed_follow_player_and_self_echo() {
         let mut t = Tracker::new(1);
-        t.set_own_identity(Some(7), Some(Ipv4Addr::new(169, 254, 0, 7)));
+        t.set_own_identity(
+            Some(7),
+            &[Ipv4Addr::new(192, 168, 2, 2), Ipv4Addr::new(169, 254, 0, 7)],
+        );
         t.on_keep_alive(7, "tactus", Ipv4Addr::new(169, 254, 0, 7), 0);
-        assert_eq!(t.device_count(), 0, "our own keep-alive is ignored");
+        t.on_keep_alive(7, "tactus", Ipv4Addr::new(192, 168, 2, 2), 0);
+        assert_eq!(
+            t.device_count(),
+            0,
+            "our own keep-alive is ignored from any of our addresses"
+        );
 
         t.on_keep_alive(2, "CDJ-900NXS", Ipv4Addr::new(169, 254, 0, 2), 0);
         t.on_cdj_status(&status(2, true, true), 10 * MS);
@@ -350,10 +364,10 @@ mod tests {
 
         // Another device announcing our number from a different IP is a conflict.
         t.on_keep_alive(7, "rekordbox", Ipv4Addr::new(169, 254, 0, 9), 40 * MS);
+        assert_eq!(t.number_conflict(7).as_deref(), Some("rekordbox"));
         assert_eq!(
-            t.number_conflict(7, Some(Ipv4Addr::new(169, 254, 0, 7)))
-                .as_deref(),
-            Some("rekordbox")
+            t.peer_ips().collect::<Vec<_>>(),
+            vec![Ipv4Addr::new(169, 254, 0, 2), Ipv4Addr::new(169, 254, 0, 9)]
         );
     }
 

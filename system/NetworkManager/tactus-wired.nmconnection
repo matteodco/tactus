@@ -1,0 +1,23 @@
+# tactus wired profile, for every Ethernet port: always self-assign a 169.254.x.x
+# link-local address, as Pioneer DJ players do on a bare switch, and also take a DHCP
+# address when a laptop or router offers one. The board then reaches CDJs on either
+# subnet whatever the boot order, without a laptop or router, and never runs a DHCP
+# server on the DJ network. Its priority makes it win over distro or netplan defaults.
+# (A conf.d default for ipv4.link-local is ignored by NetworkManager 1.52, so this is a
+# profile.) Installed to /etc/NetworkManager/system-connections/ with mode 0600.
+[connection]
+id=tactus-wired
+uuid=7e36b47d-c035-4a3b-9e31-8b91a3b15496
+type=ethernet
+autoconnect=true
+autoconnect-priority=50
+
+[ethernet]
+
+[ipv4]
+method=auto
+# 3 = enabled (keyfiles store this enum as a number)
+link-local=3
+
+[ipv6]
+method=auto

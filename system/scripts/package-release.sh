@@ -195,7 +195,7 @@ if tar --help 2>&1 | grep -q -- '--no-xattrs'; then
 fi
 
 log "Creating ${TAR_PATH}..."
-COPYFILE_DISABLE=1 tar "${TAR_ARGS[@]}" -C "$STAGE_PARENT" -czf "$TAR_PATH" "$BUNDLE_NAME"
+COPYFILE_DISABLE=1 tar ${TAR_ARGS[@]+"${TAR_ARGS[@]}"} -C "$STAGE_PARENT" -czf "$TAR_PATH" "$BUNDLE_NAME"
 
 log "Creating ${ZIP_PATH}..."
 if command -v zip >/dev/null 2>&1; then
