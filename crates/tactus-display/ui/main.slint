@@ -626,742 +626,833 @@ export component MainWindow inherits Window {
     }
     Rectangle { x: 0; y: 47px; width: 800px; height: 1px; background: Palette.border; }
 
-    // -------------------------------------------------------------- play tab
-    // Home: the source switch on top decides what the rest means; the layout
-    // never changes, only what each slot holds.
-    if root.tab == 0: Rectangle {
+    // ----------------------------------------------------------------- swipe
+    // The pages sit side by side on one strip; swiping drags the strip, so the next
+    // or previous page slides in under the finger. A quick flick or a drag past a
+    // quarter of the screen turns the page. The swipe layer sits behind the pages, so
+    // it only gets touches that land on no control: buttons, sliders and lists keep
+    // working as before, with no added delay (TAP timing and slider drags stay exact).
+    property <length> swipe-dx: 0;
+    // true: the strip tracks the finger (no animation); false: it eases to rest.
+    property <bool> swipe-follow: false;
+    property <duration> swipe-t0;
+    // true after a tab-bar tap: jump straight to the page, no slide across the others.
+    property <bool> swipe-jump: false;
+    swipe-layer := TouchArea {
         x: 0;
         y: 48px;
         width: 800px;
         height: 372px;
+        moved => {
+            if (self.pressed) {
+                let dx = self.mouse-x - self.pressed-x;
+                let dy = self.mouse-y - self.pressed-y;
+                if (root.swipe-follow || abs(dx) > abs(dy)) {
+                    // Rubber band past the first and last page.
+                    let edge = (dx > 0 && root.tab == 0) || (dx < 0 && root.tab == 4);
+                    root.swipe-follow = true;
+                    root.swipe-dx = edge ? dx / 3 : dx;
+                }
+            }
+        }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                Activity.touched();
+                root.swipe-jump = false;
+                root.swipe-t0 = animation-tick();
+            } else if (e.kind == PointerEventKind.up) {
+                let dx = self.mouse-x - self.pressed-x;
+                let dy = self.mouse-y - self.pressed-y;
+                let flick = animation-tick() - root.swipe-t0 < 300ms && abs(dx) > 50px;
+                let target = root.tab + (dx < 0 ? 1 : -1);
+                if (root.swipe-follow && (flick || abs(dx) > 200px) && abs(dx) > abs(dy)
+                        && target >= 0 && target <= 4) {
+                    root.tab = target;
+                    root.tab-shown(target);
+                }
+                root.swipe-follow = false;
+                root.swipe-dx = 0;
+            } else if (e.kind == PointerEventKind.cancel) {
+                root.swipe-follow = false;
+                root.swipe-dx = 0;
+            }
+        }
+    }
 
-        // Source → outputs.
-        HorizontalLayout {
-            x: 14px;
-            y: 12px;
-            width: 772px;
-            height: 52px;
-            spacing: 10px;
-            Text {
-                width: 58px;
-                text: "SOURCE";
-                color: Palette.muted;
-                font-size: 11px;
-                font-weight: 700;
-                letter-spacing: 1.2px;
-                vertical-alignment: center;
-            }
-            HorizontalLayout {
-                width: 324px;
-                spacing: 6px;
-                Btn { text: "Link"; font-size: 15px; active: root.direction == 0; clicked => { root.set-direction(0); } }
-                Btn { text: "MIDI In"; font-size: 15px; active: root.direction == 1; clicked => { root.set-direction(1); } }
-                Btn { text: "CDJ"; font-size: 15px; active: root.direction == 2; clicked => { root.set-direction(2); } }
-            }
-            Text { width: 20px; text: "→"; color: Palette.muted; font-size: 20px; horizontal-alignment: center; vertical-alignment: center; }
-            for chip in root.out-chips: Rectangle {
-                min-width: 0px;
-                preferred-width: 10px;
-                horizontal-stretch: 1;
-                border-radius: 10px;
-                background: Palette.card;
-                border-width: 1px;
-                border-color: Palette.border;
-                VerticalLayout {
-                    padding-left: 10px;
-                    padding-right: 8px;
-                    alignment: center;
-                    spacing: 2px;
-                    HorizontalLayout {
-                        spacing: 6px;
-                        VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                width: 7px;
-                                height: 7px;
-                                border-radius: 3.5px;
-                                background: chip.kind == 1 ? Palette.green : chip.kind == 2 ? Palette.amber : #5b6478;
-                            }
-                        }
-                        Text { text: chip.name; color: Palette.text; font-size: 13px; font-weight: 700; overflow: elide; }
-                    }
-                    Text { text: chip.detail; color: Palette.muted; font-size: 11px; overflow: elide; }
-                }
-                property <int> target: chip.name == "Link" ? 1 : chip.name == "CV" ? 3 : 2;
-                TouchArea {
-                    clicked => {
-                        root.tab = target;
-                        root.tab-shown(target);
-                    }
-                }
-            }
+    Rectangle {
+        x: -root.tab * 800px + root.swipe-dx;
+        y: 0;
+        width: 4000px;
+        height: 480px;
+        animate x {
+            duration: root.swipe-follow || root.swipe-jump ? 0ms : 220ms;
+            easing: ease-out;
         }
 
-        // Tempo.
-        Text {
-            x: 14px;
-            y: 76px;
-            width: 230px;
-            height: 70px;
-            text: root.bpm-text;
-            color: Palette.text;
-            font-size: 58px;
-            font-weight: 800;
-            vertical-alignment: center;
-        }
-        Text { x: 244px; y: 104px; text: "BPM"; color: Palette.muted; font-size: 15px; font-weight: 700; letter-spacing: 1px; }
-        HorizontalLayout {
-            x: 14px;
-            y: 140px;
-            width: 290px;
-            height: 26px;
-            spacing: 8px;
-            if root.direction != 0: Pill { text: root.lock-text; kind: root.lock-kind; }
-            Text {
-                horizontal-stretch: 1;
-                text: root.tempo-sub;
-                color: Palette.muted;
-                font-size: 13px;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-        }
-
-        if root.direction == 0: HorizontalLayout {
-            x: 316px;
-            y: 84px;
-            width: 470px;
-            height: 64px;
-            spacing: 8px;
-            Btn { text: "−"; font-size: 30px; clicked => { root.nudge(-0.5); } }
-            Btn { text: "TAP"; font-size: 18px; clicked => { root.tap(); } }
-            Btn { text: "+"; font-size: 30px; clicked => { root.nudge(0.5); } }
-        }
-        if root.direction == 1: HorizontalLayout {
-            x: 316px;
-            y: 84px;
-            width: 470px;
-            height: 64px;
-            spacing: 8px;
-            for cell in [
-                { label: root.diag-label-1, value: root.diag-long },
-                { label: root.diag-label-2, value: root.diag-fast },
-                { label: "PHASE ERR", value: root.diag-phase },
-            ]: Rectangle {
-                min-width: 0px;
-                preferred-width: 10px;
-                horizontal-stretch: 1;
-                border-radius: 10px;
-                background: Palette.card;
-                border-width: 1px;
-                border-color: Palette.border;
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 2px;
-                    SectionLabel { text: cell.label; horizontal-alignment: center; }
-                    Text {
-                        text: cell.value;
-                        color: Palette.text;
-                        font-size: 17px;
-                        font-weight: 700;
-                        font-family: "DejaVu Sans Mono";
-                        horizontal-alignment: center;
-                    }
-                }
-            }
-        }
-        if root.direction == 2: VerticalLayout {
-            x: 316px;
-            y: 78px;
-            width: 470px;
-            height: 76px;
-            spacing: 6px;
-            SectionLabel { text: "FOLLOW DECK"; }
-            HorizontalLayout {
-                spacing: 6px;
-                height: 52px;
-                for n in [0, 1, 2, 3, 4]: Btn {
-                    text: n == 0 ? "Master" : "" + n;
-                    font-size: 15px;
-                    active: root.cdj-follow == n;
-                    clicked => { root.set-cdj-follow(n); }
-                }
-            }
-        }
-
-        // Bar.
-        HorizontalLayout {
-            x: 14px;
-            y: 176px;
-            width: 772px;
-            height: 44px;
-            spacing: root.beat-count > 8 ? 4px : 8px;
-            for i in root.beat-count: Rectangle {
-                border-radius: 10px;
-                border-width: 1px;
-                border-color: i == root.active-beat ? (i == 0 ? Palette.amber : Palette.teal) : Palette.border;
-                background: i == root.active-beat ? (i == 0 ? Palette.amber.with-alpha(0.18) : Palette.teal.with-alpha(0.16)) : Palette.surface;
-                Text {
-                    text: i + 1;
-                    color: i == root.active-beat ? (i == 0 ? Palette.amber : Palette.teal) : Palette.muted;
-                    font-size: 18px;
-                    font-weight: 700;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-        }
-        // The fill width is set in whole pixels so frames where it does not move draw nothing.
-        Rectangle {
-            x: 14px;
-            y: 230px;
-            width: 772px;
-            height: 6px;
-            border-radius: 3px;
-            background: Palette.surface;
+        // -------------------------------------------------------------- play tab
+        // Home: the source switch on top decides what the rest means; the layout
+        // never changes, only what each slot holds.
+        if abs(0 - root.tab) <= 1: Rectangle {
+            x: 0 * 800px;
+            width: 800px;
+            height: 480px;
             Rectangle {
                 x: 0;
-                y: 0;
-                width: root.fill-px * 1px;
-                height: 6px;
-                border-radius: 3px;
-                background: @linear-gradient(90deg, Palette.amber 0%, Palette.teal 100%);
-            }
-        }
+                y: 48px;
+                width: 800px;
+                height: 372px;
 
-        // Transport: Play and Stop, the lit one is what is happening now. In
-        // MIDI In and CDJ they only show the state; the line below says who owns it.
-        HorizontalLayout {
-            x: 14px;
-            y: 254px;
-            width: 520px;
-            height: root.direction == 0 ? 104px : 80px;
-            spacing: 8px;
-            Btn {
-                text: "▶  Play";
-                font-size: 22px;
-                active: root.playing;
-                accent: Palette.green;
-                enabled: root.direction == 0;
-                disabled-opacity: 0.8;
-                clicked => { root.set-play(true); }
-            }
-            Btn {
-                text: "■  Stop";
-                font-size: 22px;
-                active: !root.playing;
-                accent: Palette.text;
-                enabled: root.direction == 0;
-                disabled-opacity: 0.8;
-                clicked => { root.set-play(false); }
-            }
-        }
-        if root.direction != 0: Text {
-            x: 14px;
-            y: 340px;
-            width: 520px;
-            text: root.transport-why;
-            color: Palette.muted;
-            font-size: 13px;
-            horizontal-alignment: center;
-        }
-        Btn {
-            x: 548px;
-            y: 254px;
-            width: 238px;
-            height: 104px;
-            text: root.resync-confirmed ? "Resync Sent" : "Resync";
-            font-size: 20px;
-            fg: Palette.amber;
-            tint: root.resync-confirmed ? Palette.amber.with-alpha(0.30) : Palette.amber.with-alpha(0.14);
-            edge: Palette.amber.with-alpha(0.6);
-            clicked => { root.resync(); }
-        }
-    }
-
-    // -------------------------------------------------------------- sync tab
-    if root.tab == 1: HorizontalLayout {
-        x: 0;
-        y: 48px;
-        width: 800px;
-        height: 372px;
-        padding: 14px;
-        spacing: 14px;
-        VerticalLayout {
-            // Fixed column width: changing values never shift the layout.
-            width: 379px;
-            alignment: start;
-            spacing: 8px;
-            SectionLabel { text: "BAR QUANTUM"; }
-            HorizontalLayout {
-                spacing: 8px;
-                height: 44px;
-                for q in [3, 4, 6, 8]: Btn {
-                    text: q;
-                    font-size: 15px;
-                    active: root.quantum == q;
-                    clicked => { root.set-quantum(q); }
-                }
-            }
-            Rectangle { height: 6px; }
-            OffsetBlock {
-                title: "MIDI Latency Offset";
-                readout: root.offset-text;
-                value: root.offset-ms;
-                moved(v) => { root.offset-moved(v); }
-                released(v) => { root.offset-released(v); }
-                step(d) => { root.offset-step(d); }
-                reset => { root.offset-reset(); }
-            }
-        }
-        VerticalLayout {
-            // Fixed column width: changing values never shift the layout.
-            width: 379px;
-            alignment: start;
-            spacing: 10px;
-            SwitchRow {
-                title: "Start / Stop Sync";
-                sub: "Send / follow MIDI Start & Stop";
-                on: root.start-stop-sync;
-                toggled => { root.toggle-start-stop(); }
-            }
-            if root.direction == 1: SwitchRow {
-                title: "MIDI Clock Thru";
-                sub: "Relay input clock to outputs";
-                on: root.clock-thru;
-                toggled => { root.toggle-clock-thru(); }
-            }
-            if root.direction == 1: SwitchRow {
-                title: "Round BPM to Integer";
-                sub: "Commit whole BPM to Link";
-                on: root.round-bpm;
-                toggled => { root.toggle-round-bpm(); }
-            }
-            if root.direction == 2: HorizontalLayout {
-                height: 22px;
-                SectionLabel { text: "FOLLOW DECK"; vertical-alignment: center; }
-                Rectangle { }
-                PortStatus { text: root.cdj-status; kind: root.cdj-status-kind; }
-            }
-            if root.direction == 2: HorizontalLayout {
-                spacing: 6px;
-                height: 44px;
-                for f in [
-                    { n: 0, label: "Master" },
-                    { n: 1, label: "1" },
-                    { n: 2, label: "2" },
-                    { n: 3, label: "3" },
-                    { n: 4, label: "4" },
-                ]: Btn {
-                    text: f.label;
-                    font-size: 14px;
-                    active: root.cdj-follow == f.n;
-                    clicked => { root.set-cdj-follow(f.n); }
-                }
-            }
-            if root.direction == 2 && root.cdj-players.length == 0: Sub {
-                text: "No decks seen. Connect the network port to the CDJ switch.";
-            }
-            if root.direction == 2: Flickable {
-                content-height: cdj-list.preferred-height;
-                cdj-list := VerticalLayout {
-                    alignment: start;
-                    spacing: 6px;
-                    for p in root.cdj-players: Rectangle {
-                        height: 46px;
+                // Source → outputs.
+                HorizontalLayout {
+                    x: 14px;
+                    y: 12px;
+                    width: 772px;
+                    height: 52px;
+                    spacing: 10px;
+                    Text {
+                        width: 58px;
+                        text: "SOURCE";
+                        color: Palette.muted;
+                        font-size: 11px;
+                        font-weight: 700;
+                        letter-spacing: 1.2px;
+                        vertical-alignment: center;
+                    }
+                    HorizontalLayout {
+                        width: 324px;
+                        spacing: 6px;
+                        Btn { text: "Link"; font-size: 15px; active: root.direction == 0; clicked => { root.set-direction(0); } }
+                        Btn { text: "MIDI In"; font-size: 15px; active: root.direction == 1; clicked => { root.set-direction(1); } }
+                        Btn { text: "CDJ"; font-size: 15px; active: root.direction == 2; clicked => { root.set-direction(2); } }
+                    }
+                    Text { width: 20px; text: "→"; color: Palette.muted; font-size: 20px; horizontal-alignment: center; vertical-alignment: center; }
+                    for chip in root.out-chips: Rectangle {
+                        min-width: 0px;
+                        preferred-width: 10px;
+                        horizontal-stretch: 1;
                         border-radius: 10px;
+                        background: Palette.card;
                         border-width: 1px;
-                        border-color: p.followed ? Palette.teal : Palette.border;
-                        background: p.followed ? Palette.teal.with-alpha(0.10) : Palette.card;
-                        HorizontalLayout {
+                        border-color: Palette.border;
+                        VerticalLayout {
                             padding-left: 10px;
-                            padding-right: 10px;
-                            spacing: 10px;
-                            Text {
-                                width: 30px;
-                                text: p.number;
-                                color: p.followed ? Palette.teal : Palette.text;
-                                font-size: 18px;
-                                font-weight: 800;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
+                            padding-right: 8px;
+                            alignment: center;
+                            spacing: 2px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 7px;
+                                        height: 7px;
+                                        border-radius: 3.5px;
+                                        background: chip.kind == 1 ? Palette.green : chip.kind == 2 ? Palette.amber : #5b6478;
+                                    }
+                                }
+                                Text { text: chip.name; color: Palette.text; font-size: 13px; font-weight: 700; overflow: elide; }
                             }
-                            VerticalLayout {
-                                alignment: center;
-                                Text { text: p.bpm; color: Palette.text; font-size: 14px; font-weight: 700; }
-                                Text { text: p.info; color: Palette.muted; font-size: 11px; overflow: elide; }
-                            }
-                            if p.master: VerticalLayout {
-                                alignment: center;
-                                horizontal-stretch: 0;
-                                Pill { text: "MASTER"; kind: 4; }
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                horizontal-stretch: 0;
-                                Pill { text: p.playing ? "PLAY" : "STOP"; kind: p.playing ? 1 : 0; }
+                            Text { text: chip.detail; color: Palette.muted; font-size: 11px; overflow: elide; }
+                        }
+                        property <int> target: chip.name == "Link" ? 1 : chip.name == "CV" ? 3 : 2;
+                        TouchArea {
+                            clicked => {
+                                root.swipe-jump = true;
+                                root.tab = target;
+                                root.tab-shown(target);
                             }
                         }
                     }
                 }
-            }
-        }
-    }
 
-    // -------------------------------------------------------------- midi tab
-    if root.tab == 2: HorizontalLayout {
-        x: 0;
-        y: 48px;
-        width: 800px;
-        height: 372px;
-        padding: 14px;
-        spacing: 14px;
-        VerticalLayout {
-            // Fixed column width: changing values never shift the layout.
-            width: 379px;
-            spacing: 8px;
-            HorizontalLayout {
-                height: 24px;
-                Title { text: "MIDI Input"; vertical-alignment: center; }
-                Rectangle { }
-                PortStatus { text: root.in-status; kind: root.in-status-kind; }
-            }
-            if root.no-ports: Sub {
-                text: "No USB-MIDI device detected. Plug in a class-compliant device; tac•tus attaches automatically.";
-            }
-            Flickable {
-                content-height: in-list.preferred-height;
-                in-list := VerticalLayout {
-                    alignment: start;
-                    spacing: 6px;
-                    for item[i] in root.inputs: PortRow {
-                        item: item;
-                        radio: true;
-                        clicked => { root.input-clicked(i); }
-                    }
-                }
-            }
-        }
-        VerticalLayout {
-            // Fixed column width: changing values never shift the layout.
-            width: 379px;
-            spacing: 8px;
-            HorizontalLayout {
-                height: 24px;
-                Title { text: "MIDI Outputs"; vertical-alignment: center; }
-                Rectangle { }
-                PortStatus { text: root.out-status; kind: root.out-status-kind; }
-            }
-            if root.outputs.length == 0: Sub { text: "No writable MIDI outputs connected."; }
-            Flickable {
-                content-height: out-list.preferred-height;
-                out-list := VerticalLayout {
-                    alignment: start;
-                    spacing: 6px;
-                    for item[i] in root.outputs: PortRow {
-                        item: item;
-                        clicked => { root.output-clicked(i); }
-                        remove => { root.output-remove(i); }
-                    }
-                }
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------- cv tab
-    if root.tab == 3: HorizontalLayout {
-        x: 0;
-        y: 48px;
-        width: 800px;
-        height: 372px;
-        padding: 14px;
-        spacing: 14px;
-        VerticalLayout {
-            // Fixed column width: changing values never shift the layout.
-            width: 379px;
-            alignment: start;
-            spacing: 8px;
-            SwitchRow {
-                title: "CV / Audio Sync";
-                sub: root.cv-status;
-                on: root.cv-enabled;
-                toggled => { root.toggle-cv(); }
-            }
-            if root.cv-warning: Rectangle {
-                border-radius: 10px;
-                background: Palette.amber.with-alpha(0.14);
-                border-width: 1px;
-                border-color: Palette.amber.with-alpha(0.6);
-                VerticalLayout {
-                    padding: 10px;
-                    spacing: 3px;
-                    Text { text: root.cv-warning-title; color: Palette.amber; font-size: 14px; font-weight: 700; }
-                    Text { text: root.cv-warning-detail; color: Palette.text; font-size: 12px; wrap: word-wrap; }
-                }
-            }
-            SectionLabel { text: "CLOCK PPQN"; }
-            HorizontalLayout {
-                spacing: 8px;
-                height: 44px;
-                for p in [1, 2, 4, 24]: Btn {
-                    text: p;
-                    font-size: 15px;
-                    active: root.cv-ppqn == p;
-                    clicked => { root.set-cv-ppqn(p); }
-                }
-            }
-            SectionLabel { text: "PULSE POLARITY"; }
-            HorizontalLayout {
-                spacing: 8px;
-                height: 44px;
-                Btn { text: "Unipolar"; font-size: 15px; active: !root.cv-bipolar; clicked => { root.set-cv-bipolar(false); } }
-                Btn { text: "Bipolar"; font-size: 15px; active: root.cv-bipolar; clicked => { root.set-cv-bipolar(true); } }
-            }
-            SectionLabel { text: "OUTPUT DEVICE"; }
-            HorizontalLayout {
-                spacing: 8px;
-                height: 44px;
-                for c in root.cv-cards: Btn {
-                    text: c.label;
-                    font-size: 13px;
-                    active: c.active;
-                    clicked => { root.set-cv-card(c.value); }
-                }
-            }
-        }
-        VerticalLayout {
-            // Fixed column width: changing values never shift the layout.
-            width: 379px;
-            alignment: start;
-            spacing: 8px;
-            SwitchRow {
-                title: "Reset on Stop";
-                sub: "Right channel Reset pulse on Stop";
-                on: root.cv-reset-on-stop;
-                toggled => { root.toggle-cv-reset(); }
-            }
-            OffsetBlock {
-                title: "CV Latency Offset";
-                readout: root.cv-offset-text;
-                value: root.cv-offset-ms;
-                moved(v) => { root.cv-offset-moved(v); }
-                released(v) => { root.cv-offset-released(v); }
-                step(d) => { root.cv-offset-step(d); }
-                reset => { root.cv-offset-reset(); }
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                SectionLabel { text: "OUTPUT LEVEL"; vertical-alignment: center; }
+                // Tempo.
                 Text {
-                    text: root.cv-level-db + " dB";
-                    color: Palette.teal;
-                    font-size: 12px;
-                    font-weight: 700;
-                    font-family: "DejaVu Sans Mono";
+                    x: 14px;
+                    y: 76px;
+                    width: 230px;
+                    height: 70px;
+                    text: root.bpm-text;
+                    color: Palette.text;
+                    font-size: 58px;
+                    font-weight: 800;
                     vertical-alignment: center;
                 }
-                Rectangle { }
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                height: 44px;
-                for l in [0, -6, -12, -20]: Btn {
-                    text: l == 0 ? "0 dB" : "" + l;
-                    font-size: 15px;
-                    active: root.cv-level-db == l;
-                    clicked => { root.set-cv-level(l); }
-                }
-            }
-            Sub { text: "0 dB for clock inputs. Lower it for headphones."; }
-        }
-    }
-
-    // ------------------------------------------------------------ system tab
-    if root.tab == 4: Rectangle {
-        x: 0;
-        y: 48px;
-        width: 800px;
-        height: 372px;
-        if root.low-power: Rectangle {
-            x: 0;
-            y: 0;
-            width: 800px;
-            height: 30px;
-            background: Palette.red.with-alpha(0.14);
-            Text {
-                x: 14px;
-                width: 772px;
-                height: 30px;
-                text: "⚡ Power supply too weak: the CPU slows down and the touchscreen may stop. Use 5.1 V / 2.5 A.";
-                color: #fca5a5;
-                font-size: 12px;
-                font-weight: 700;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-            Rectangle { y: 29px; height: 1px; background: Palette.red.with-alpha(0.5); }
-        }
-        HorizontalLayout {
-            x: 0;
-            y: root.low-power ? 30px : 0px;
-            width: 800px;
-            height: root.low-power ? 300px : 330px;
-            padding: 14px;
-            padding-top: root.low-power ? 10px : 14px;
-            spacing: 14px;
-            VerticalLayout {
-                // Fixed column width: changing values never shift the layout.
-                width: 379px;
-                alignment: start;
-                spacing: 8px;
-                SectionLabel { text: "HEALTH"; }
+                Text { x: 244px; y: 104px; text: "BPM"; color: Palette.muted; font-size: 15px; font-weight: 700; letter-spacing: 1px; }
                 HorizontalLayout {
+                    x: 14px;
+                    y: 140px;
+                    width: 290px;
+                    height: 26px;
                     spacing: 8px;
-                    height: 54px;
-                    for tile in [
-                        { label: "CPU", value: root.sys-cpu, kind: root.sys-cpu-kind },
-                        { label: "TEMP", value: root.sys-temp, kind: root.sys-temp-kind },
-                        { label: "POWER", value: root.sys-power, kind: root.sys-power-kind },
+                    if root.direction != 0: Pill { text: root.lock-text; kind: root.lock-kind; }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.tempo-sub;
+                        color: Palette.muted;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                if root.direction == 0: HorizontalLayout {
+                    x: 316px;
+                    y: 84px;
+                    width: 470px;
+                    height: 64px;
+                    spacing: 8px;
+                    Btn { text: "−"; font-size: 30px; clicked => { root.nudge(-0.5); } }
+                    Btn { text: "TAP"; font-size: 18px; clicked => { root.tap(); } }
+                    Btn { text: "+"; font-size: 30px; clicked => { root.nudge(0.5); } }
+                }
+                if root.direction == 1: HorizontalLayout {
+                    x: 316px;
+                    y: 84px;
+                    width: 470px;
+                    height: 64px;
+                    spacing: 8px;
+                    for cell in [
+                        { label: root.diag-label-1, value: root.diag-long },
+                        { label: root.diag-label-2, value: root.diag-fast },
+                        { label: "PHASE ERR", value: root.diag-phase },
                     ]: Rectangle {
                         min-width: 0px;
                         preferred-width: 10px;
                         horizontal-stretch: 1;
-                        border-radius: 12px;
-                        background: tile.kind == 3 ? Palette.red.with-alpha(0.10) : tile.kind == 2 ? Palette.amber.with-alpha(0.10) : Palette.card;
+                        border-radius: 10px;
+                        background: Palette.card;
                         border-width: 1px;
-                        border-color: tile.kind == 3 ? Palette.red.with-alpha(0.5) : tile.kind == 2 ? Palette.amber.with-alpha(0.5) : Palette.border;
-                        VerticalLayout {
-                            padding-left: 10px;
-                            alignment: center;
-                            spacing: 2px;
-                            SectionLabel { text: tile.label; }
-                            Text {
-                                text: tile.value;
-                                color: tile.kind == 3 ? Palette.red : tile.kind == 2 ? Palette.amber : Palette.text;
-                                font-size: 19px;
-                                font-weight: 800;
-                            }
-                        }
-                    }
-                }
-                Rectangle {
-                    height: 54px;
-                    border-radius: 12px;
-                    background: Palette.card;
-                    border-width: 1px;
-                    border-color: Palette.border;
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        spacing: 8px;
+                        border-color: Palette.border;
                         VerticalLayout {
                             alignment: center;
                             spacing: 2px;
-                            Text { text: "WiFi “" + root.ap-ssid + "”"; color: Palette.text; font-size: 15px; font-weight: 700; }
-                            Text { text: root.ap-detail; color: Palette.muted; font-size: 12px; overflow: elide; }
-                        }
-                        Rectangle { }
-                        VerticalLayout {
-                            alignment: center;
-                            Pill {
-                                text: root.ap-state == 1 ? "ON" : root.ap-state == 0 ? "OFF" : "--";
-                                kind: root.ap-state == 1 ? 1 : root.ap-state == 0 ? 3 : 0;
-                            }
-                        }
-                    }
-                }
-                if root.has-power: SectionLabel { text: "POWER"; }
-                if root.has-power: HorizontalLayout {
-                    spacing: 8px;
-                    height: 48px;
-                    Btn {
-                        text: root.armed == "reboot" ? "Tap to Reboot" : "Reboot";
-                        font-size: 15px;
-                        fg: Palette.amber;
-                        tint: root.armed == "reboot" ? Palette.amber.with-alpha(0.30) : Palette.amber.with-alpha(0.12);
-                        edge: Palette.amber.with-alpha(0.6);
-                        clicked => { root.power("reboot"); }
-                    }
-                    Btn {
-                        text: root.armed == "poweroff" ? "Tap to Shut Down" : "Shut Down";
-                        font-size: 15px;
-                        fg: Palette.red;
-                        tint: root.armed == "poweroff" ? Palette.red.with-alpha(0.30) : Palette.red.with-alpha(0.12);
-                        edge: Palette.red.with-alpha(0.6);
-                        clicked => { root.power("poweroff"); }
-                    }
-                }
-                if root.has-power: Sub { text: root.power-status != "" ? root.power-status : "Tap twice to confirm."; }
-            }
-            VerticalLayout {
-                // Fixed column width: changing values never shift the layout.
-                width: 379px;
-                alignment: start;
-                spacing: 8px;
-                SectionLabel { text: "SCREEN"; }
-                if root.has-backlight: Rectangle {
-                    height: 72px;
-                    border-radius: 12px;
-                    background: Palette.card;
-                    border-width: 1px;
-                    border-color: Palette.border;
-                    VerticalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        alignment: center;
-                        spacing: 6px;
-                        HorizontalLayout {
-                            Text { text: "Brightness"; color: Palette.text; font-size: 15px; font-weight: 700; }
-                            Rectangle { }
+                            SectionLabel { text: cell.label; horizontal-alignment: center; }
                             Text {
-                                text: root.brightness-text;
-                                color: Palette.teal;
-                                font-size: 14px;
+                                text: cell.value;
+                                color: Palette.text;
+                                font-size: 17px;
                                 font-weight: 700;
                                 font-family: "DejaVu Sans Mono";
+                                horizontal-alignment: center;
                             }
                         }
-                        Slider {
-                            minimum: root.brightness-min;
-                            maximum: root.brightness-max;
-                            step: 1;
-                            value: root.brightness;
-                            moved(v) => { root.brightness-moved(v); }
-                            released(v) => { root.brightness-released(v); }
+                    }
+                }
+                if root.direction == 2: VerticalLayout {
+                    x: 316px;
+                    y: 78px;
+                    width: 470px;
+                    height: 76px;
+                    spacing: 6px;
+                    SectionLabel { text: "FOLLOW DECK"; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        height: 52px;
+                        for n in [0, 1, 2, 3, 4]: Btn {
+                            text: n == 0 ? "Master" : "" + n;
+                            font-size: 15px;
+                            active: root.cdj-follow == n;
+                            clicked => { root.set-cdj-follow(n); }
                         }
                     }
                 }
-                if root.has-backlight: Text { text: "Dim after"; color: Palette.text; font-size: 14px; font-weight: 700; }
-                if root.has-backlight: HorizontalLayout {
-                    spacing: 6px;
+
+                // Bar.
+                HorizontalLayout {
+                    x: 14px;
+                    y: 176px;
+                    width: 772px;
                     height: 44px;
-                    for d in [
-                        { s: 0, label: "Off" },
-                        { s: 15, label: "15s" },
-                        { s: 30, label: "30s" },
-                        { s: 60, label: "1m" },
-                        { s: 300, label: "5m" },
-                        { s: 600, label: "10m" },
-                    ]: Btn {
-                        text: d.label;
-                        font-size: 13px;
-                        active: root.dim-after == d.s;
-                        clicked => { root.set-dim-after(d.s); }
+                    spacing: root.beat-count > 8 ? 4px : 8px;
+                    for i in root.beat-count: Rectangle {
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: i == root.active-beat ? (i == 0 ? Palette.amber : Palette.teal) : Palette.border;
+                        background: i == root.active-beat ? (i == 0 ? Palette.amber.with-alpha(0.18) : Palette.teal.with-alpha(0.16)) : Palette.surface;
+                        Text {
+                            text: i + 1;
+                            color: i == root.active-beat ? (i == 0 ? Palette.amber : Palette.teal) : Palette.muted;
+                            font-size: 18px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
                     }
                 }
-                if root.has-backlight: Sub { text: "Touch the screen to wake it."; }
-                if !root.has-backlight: Sub { text: "No screen controls on this board."; }
+                // The fill width is set in whole pixels so frames where it does not move draw nothing.
+                Rectangle {
+                    x: 14px;
+                    y: 230px;
+                    width: 772px;
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Palette.surface;
+                    Rectangle {
+                        x: 0;
+                        y: 0;
+                        width: root.fill-px * 1px;
+                        height: 6px;
+                        border-radius: 3px;
+                        background: @linear-gradient(90deg, Palette.amber 0%, Palette.teal 100%);
+                    }
+                }
+
+                // Transport: Play and Stop, the lit one is what is happening now. In
+                // MIDI In and CDJ they only show the state; a line below may say who owns it.
+                HorizontalLayout {
+                    x: 14px;
+                    y: 254px;
+                    width: 520px;
+                    // Full height unless a hint line below needs the room.
+                    height: root.transport-why == "" ? 104px : 80px;
+                    spacing: 8px;
+                    Btn {
+                        text: "▶  Play";
+                        font-size: 22px;
+                        active: root.playing;
+                        accent: Palette.green;
+                        enabled: root.direction == 0;
+                        disabled-opacity: 0.8;
+                        clicked => { root.set-play(true); }
+                    }
+                    Btn {
+                        text: "■  Stop";
+                        font-size: 22px;
+                        active: !root.playing;
+                        accent: Palette.text;
+                        enabled: root.direction == 0;
+                        disabled-opacity: 0.8;
+                        clicked => { root.set-play(false); }
+                    }
+                }
+                if root.transport-why != "": Text {
+                    x: 14px;
+                    y: 340px;
+                    width: 520px;
+                    text: root.transport-why;
+                    color: Palette.muted;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                }
+                Btn {
+                    x: 548px;
+                    y: 254px;
+                    width: 238px;
+                    height: 104px;
+                    text: root.resync-confirmed ? "Resync Sent" : "Resync";
+                    font-size: 20px;
+                    fg: Palette.amber;
+                    tint: root.resync-confirmed ? Palette.amber.with-alpha(0.30) : Palette.amber.with-alpha(0.14);
+                    edge: Palette.amber.with-alpha(0.6);
+                    clicked => { root.resync(); }
+                }
             }
         }
-        Text {
-            x: 14px;
-            y: 336px;
-            width: 772px;
-            text: (root.version-text != "" ? "tac•tus " + root.version-text + " · " : "") + "an independent open-source project, not affiliated with Ableton AG. Ableton® and Link™ are trademarks of Ableton AG.";
-            color: Palette.muted;
-            font-size: 10px;
-            wrap: word-wrap;
-            horizontal-alignment: center;
+
+        // -------------------------------------------------------------- sync tab
+        if abs(1 - root.tab) <= 1: Rectangle {
+            x: 1 * 800px;
+            width: 800px;
+            height: 480px;
+            HorizontalLayout {
+                x: 0;
+                y: 48px;
+                width: 800px;
+                height: 372px;
+                padding: 14px;
+                spacing: 14px;
+                VerticalLayout {
+                    // Fixed column width: changing values never shift the layout.
+                    width: 379px;
+                    alignment: start;
+                    spacing: 8px;
+                    SectionLabel { text: "BAR QUANTUM"; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        height: 44px;
+                        for q in [3, 4, 6, 8]: Btn {
+                            text: q;
+                            font-size: 15px;
+                            active: root.quantum == q;
+                            clicked => { root.set-quantum(q); }
+                        }
+                    }
+                    Rectangle { height: 6px; }
+                    OffsetBlock {
+                        title: "MIDI Latency Offset";
+                        readout: root.offset-text;
+                        value: root.offset-ms;
+                        moved(v) => { root.offset-moved(v); }
+                        released(v) => { root.offset-released(v); }
+                        step(d) => { root.offset-step(d); }
+                        reset => { root.offset-reset(); }
+                    }
+                }
+                VerticalLayout {
+                    // Fixed column width: changing values never shift the layout.
+                    width: 379px;
+                    alignment: start;
+                    spacing: 10px;
+                    SwitchRow {
+                        title: "Start / Stop Sync";
+                        sub: "Send / follow MIDI Start & Stop";
+                        on: root.start-stop-sync;
+                        toggled => { root.toggle-start-stop(); }
+                    }
+                    if root.direction == 1: SwitchRow {
+                        title: "MIDI Clock Thru";
+                        sub: "Relay input clock to outputs";
+                        on: root.clock-thru;
+                        toggled => { root.toggle-clock-thru(); }
+                    }
+                    if root.direction == 1: SwitchRow {
+                        title: "Round BPM to Integer";
+                        sub: "Commit whole BPM to Link";
+                        on: root.round-bpm;
+                        toggled => { root.toggle-round-bpm(); }
+                    }
+                    if root.direction == 2: HorizontalLayout {
+                        height: 22px;
+                        SectionLabel { text: "FOLLOW DECK"; vertical-alignment: center; }
+                        Rectangle { }
+                        PortStatus { text: root.cdj-status; kind: root.cdj-status-kind; }
+                    }
+                    if root.direction == 2: HorizontalLayout {
+                        spacing: 6px;
+                        height: 44px;
+                        for f in [
+                            { n: 0, label: "Master" },
+                            { n: 1, label: "1" },
+                            { n: 2, label: "2" },
+                            { n: 3, label: "3" },
+                            { n: 4, label: "4" },
+                        ]: Btn {
+                            text: f.label;
+                            font-size: 14px;
+                            active: root.cdj-follow == f.n;
+                            clicked => { root.set-cdj-follow(f.n); }
+                        }
+                    }
+                    if root.direction == 2 && root.cdj-players.length == 0: Sub {
+                        text: "No decks seen. Connect the network port to the CDJ switch.";
+                    }
+                    if root.direction == 2: Flickable {
+                        content-height: cdj-list.preferred-height;
+                        cdj-list := VerticalLayout {
+                            alignment: start;
+                            spacing: 6px;
+                            for p in root.cdj-players: Rectangle {
+                                height: 46px;
+                                border-radius: 10px;
+                                border-width: 1px;
+                                border-color: p.followed ? Palette.teal : Palette.border;
+                                background: p.followed ? Palette.teal.with-alpha(0.10) : Palette.card;
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 10px;
+                                    Text {
+                                        width: 30px;
+                                        text: p.number;
+                                        color: p.followed ? Palette.teal : Palette.text;
+                                        font-size: 18px;
+                                        font-weight: 800;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Text { text: p.bpm; color: Palette.text; font-size: 14px; font-weight: 700; }
+                                        Text { text: p.info; color: Palette.muted; font-size: 11px; overflow: elide; }
+                                    }
+                                    if p.master: VerticalLayout {
+                                        alignment: center;
+                                        horizontal-stretch: 0;
+                                        Pill { text: "MASTER"; kind: 4; }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        horizontal-stretch: 0;
+                                        Pill { text: p.playing ? "PLAY" : "STOP"; kind: p.playing ? 1 : 0; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // -------------------------------------------------------------- midi tab
+        if abs(2 - root.tab) <= 1: Rectangle {
+            x: 2 * 800px;
+            width: 800px;
+            height: 480px;
+            HorizontalLayout {
+                x: 0;
+                y: 48px;
+                width: 800px;
+                height: 372px;
+                padding: 14px;
+                spacing: 14px;
+                VerticalLayout {
+                    // Fixed column width: changing values never shift the layout.
+                    width: 379px;
+                    spacing: 8px;
+                    HorizontalLayout {
+                        height: 24px;
+                        Title { text: "MIDI Input"; vertical-alignment: center; }
+                        Rectangle { }
+                        PortStatus { text: root.in-status; kind: root.in-status-kind; }
+                    }
+                    if root.no-ports: Sub {
+                        text: "No USB-MIDI device detected. Plug in a class-compliant device; tac•tus attaches automatically.";
+                    }
+                    Flickable {
+                        content-height: in-list.preferred-height;
+                        in-list := VerticalLayout {
+                            alignment: start;
+                            spacing: 6px;
+                            for item[i] in root.inputs: PortRow {
+                                item: item;
+                                radio: true;
+                                clicked => { root.input-clicked(i); }
+                            }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    // Fixed column width: changing values never shift the layout.
+                    width: 379px;
+                    spacing: 8px;
+                    HorizontalLayout {
+                        height: 24px;
+                        Title { text: "MIDI Outputs"; vertical-alignment: center; }
+                        Rectangle { }
+                        PortStatus { text: root.out-status; kind: root.out-status-kind; }
+                    }
+                    if root.outputs.length == 0: Sub { text: "No writable MIDI outputs connected."; }
+                    Flickable {
+                        content-height: out-list.preferred-height;
+                        out-list := VerticalLayout {
+                            alignment: start;
+                            spacing: 6px;
+                            for item[i] in root.outputs: PortRow {
+                                item: item;
+                                clicked => { root.output-clicked(i); }
+                                remove => { root.output-remove(i); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---------------------------------------------------------------- cv tab
+        if abs(3 - root.tab) <= 1: Rectangle {
+            x: 3 * 800px;
+            width: 800px;
+            height: 480px;
+            HorizontalLayout {
+                x: 0;
+                y: 48px;
+                width: 800px;
+                height: 372px;
+                padding: 14px;
+                spacing: 14px;
+                VerticalLayout {
+                    // Fixed column width: changing values never shift the layout.
+                    width: 379px;
+                    alignment: start;
+                    spacing: 8px;
+                    SwitchRow {
+                        title: "CV / Audio Sync";
+                        sub: root.cv-status;
+                        on: root.cv-enabled;
+                        toggled => { root.toggle-cv(); }
+                    }
+                    if root.cv-warning: Rectangle {
+                        border-radius: 10px;
+                        background: Palette.amber.with-alpha(0.14);
+                        border-width: 1px;
+                        border-color: Palette.amber.with-alpha(0.6);
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 3px;
+                            Text { text: root.cv-warning-title; color: Palette.amber; font-size: 14px; font-weight: 700; }
+                            Text { text: root.cv-warning-detail; color: Palette.text; font-size: 12px; wrap: word-wrap; }
+                        }
+                    }
+                    SectionLabel { text: "CLOCK PPQN"; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        height: 44px;
+                        for p in [1, 2, 4, 24]: Btn {
+                            text: p;
+                            font-size: 15px;
+                            active: root.cv-ppqn == p;
+                            clicked => { root.set-cv-ppqn(p); }
+                        }
+                    }
+                    SectionLabel { text: "PULSE POLARITY"; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        height: 44px;
+                        Btn { text: "Unipolar"; font-size: 15px; active: !root.cv-bipolar; clicked => { root.set-cv-bipolar(false); } }
+                        Btn { text: "Bipolar"; font-size: 15px; active: root.cv-bipolar; clicked => { root.set-cv-bipolar(true); } }
+                    }
+                    SectionLabel { text: "OUTPUT DEVICE"; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        height: 44px;
+                        for c in root.cv-cards: Btn {
+                            text: c.label;
+                            font-size: 13px;
+                            active: c.active;
+                            clicked => { root.set-cv-card(c.value); }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    // Fixed column width: changing values never shift the layout.
+                    width: 379px;
+                    alignment: start;
+                    spacing: 8px;
+                    SwitchRow {
+                        title: "Reset on Stop";
+                        sub: "Right channel Reset pulse on Stop";
+                        on: root.cv-reset-on-stop;
+                        toggled => { root.toggle-cv-reset(); }
+                    }
+                    OffsetBlock {
+                        title: "CV Latency Offset";
+                        readout: root.cv-offset-text;
+                        value: root.cv-offset-ms;
+                        moved(v) => { root.cv-offset-moved(v); }
+                        released(v) => { root.cv-offset-released(v); }
+                        step(d) => { root.cv-offset-step(d); }
+                        reset => { root.cv-offset-reset(); }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        SectionLabel { text: "OUTPUT LEVEL"; vertical-alignment: center; }
+                        Text {
+                            text: root.cv-level-db + " dB";
+                            color: Palette.teal;
+                            font-size: 12px;
+                            font-weight: 700;
+                            font-family: "DejaVu Sans Mono";
+                            vertical-alignment: center;
+                        }
+                        Rectangle { }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        height: 44px;
+                        for l in [0, -6, -12, -20]: Btn {
+                            text: l == 0 ? "0 dB" : "" + l;
+                            font-size: 15px;
+                            active: root.cv-level-db == l;
+                            clicked => { root.set-cv-level(l); }
+                        }
+                    }
+                    Sub { text: "0 dB for clock inputs. Lower it for headphones."; }
+                }
+            }
+        }
+
+        // ------------------------------------------------------------ system tab
+        if abs(4 - root.tab) <= 1: Rectangle {
+            x: 4 * 800px;
+            width: 800px;
+            height: 480px;
+            Rectangle {
+                x: 0;
+                y: 48px;
+                width: 800px;
+                height: 372px;
+                if root.low-power: Rectangle {
+                    x: 0;
+                    y: 0;
+                    width: 800px;
+                    height: 30px;
+                    background: Palette.red.with-alpha(0.14);
+                    Text {
+                        x: 14px;
+                        width: 772px;
+                        height: 30px;
+                        text: "⚡ Power supply too weak: the CPU slows down and the touchscreen may stop. Use 5.1 V / 2.5 A.";
+                        color: #fca5a5;
+                        font-size: 12px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Rectangle { y: 29px; height: 1px; background: Palette.red.with-alpha(0.5); }
+                }
+                HorizontalLayout {
+                    x: 0;
+                    y: root.low-power ? 30px : 0px;
+                    width: 800px;
+                    height: root.low-power ? 300px : 330px;
+                    padding: 14px;
+                    padding-top: root.low-power ? 10px : 14px;
+                    spacing: 14px;
+                    VerticalLayout {
+                        // Fixed column width: changing values never shift the layout.
+                        width: 379px;
+                        alignment: start;
+                        spacing: 8px;
+                        SectionLabel { text: "HEALTH"; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            height: 54px;
+                            for tile in [
+                                { label: "CPU", value: root.sys-cpu, kind: root.sys-cpu-kind },
+                                { label: "TEMP", value: root.sys-temp, kind: root.sys-temp-kind },
+                                { label: "POWER", value: root.sys-power, kind: root.sys-power-kind },
+                            ]: Rectangle {
+                                min-width: 0px;
+                                preferred-width: 10px;
+                                horizontal-stretch: 1;
+                                border-radius: 12px;
+                                background: tile.kind == 3 ? Palette.red.with-alpha(0.10) : tile.kind == 2 ? Palette.amber.with-alpha(0.10) : Palette.card;
+                                border-width: 1px;
+                                border-color: tile.kind == 3 ? Palette.red.with-alpha(0.5) : tile.kind == 2 ? Palette.amber.with-alpha(0.5) : Palette.border;
+                                VerticalLayout {
+                                    padding-left: 10px;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    SectionLabel { text: tile.label; }
+                                    Text {
+                                        text: tile.value;
+                                        color: tile.kind == 3 ? Palette.red : tile.kind == 2 ? Palette.amber : Palette.text;
+                                        font-size: 19px;
+                                        font-weight: 800;
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle {
+                            height: 54px;
+                            border-radius: 12px;
+                            background: Palette.card;
+                            border-width: 1px;
+                            border-color: Palette.border;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text { text: "WiFi “" + root.ap-ssid + "”"; color: Palette.text; font-size: 15px; font-weight: 700; }
+                                    Text { text: root.ap-detail; color: Palette.muted; font-size: 12px; overflow: elide; }
+                                }
+                                Rectangle { }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Pill {
+                                        text: root.ap-state == 1 ? "ON" : root.ap-state == 0 ? "OFF" : "--";
+                                        kind: root.ap-state == 1 ? 1 : root.ap-state == 0 ? 3 : 0;
+                                    }
+                                }
+                            }
+                        }
+                        if root.has-power: SectionLabel { text: "POWER"; }
+                        if root.has-power: HorizontalLayout {
+                            spacing: 8px;
+                            height: 48px;
+                            Btn {
+                                text: root.armed == "reboot" ? "Tap to Reboot" : "Reboot";
+                                font-size: 15px;
+                                fg: Palette.amber;
+                                tint: root.armed == "reboot" ? Palette.amber.with-alpha(0.30) : Palette.amber.with-alpha(0.12);
+                                edge: Palette.amber.with-alpha(0.6);
+                                clicked => { root.power("reboot"); }
+                            }
+                            Btn {
+                                text: root.armed == "poweroff" ? "Tap to Shut Down" : "Shut Down";
+                                font-size: 15px;
+                                fg: Palette.red;
+                                tint: root.armed == "poweroff" ? Palette.red.with-alpha(0.30) : Palette.red.with-alpha(0.12);
+                                edge: Palette.red.with-alpha(0.6);
+                                clicked => { root.power("poweroff"); }
+                            }
+                        }
+                        if root.has-power: Sub { text: root.power-status != "" ? root.power-status : "Tap twice to confirm."; }
+                    }
+                    VerticalLayout {
+                        // Fixed column width: changing values never shift the layout.
+                        width: 379px;
+                        alignment: start;
+                        spacing: 8px;
+                        SectionLabel { text: "SCREEN"; }
+                        if root.has-backlight: Rectangle {
+                            height: 72px;
+                            border-radius: 12px;
+                            background: Palette.card;
+                            border-width: 1px;
+                            border-color: Palette.border;
+                            VerticalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                alignment: center;
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    Text { text: "Brightness"; color: Palette.text; font-size: 15px; font-weight: 700; }
+                                    Rectangle { }
+                                    Text {
+                                        text: root.brightness-text;
+                                        color: Palette.teal;
+                                        font-size: 14px;
+                                        font-weight: 700;
+                                        font-family: "DejaVu Sans Mono";
+                                    }
+                                }
+                                Slider {
+                                    minimum: root.brightness-min;
+                                    maximum: root.brightness-max;
+                                    step: 1;
+                                    value: root.brightness;
+                                    moved(v) => { root.brightness-moved(v); }
+                                    released(v) => { root.brightness-released(v); }
+                                }
+                            }
+                        }
+                        if root.has-backlight: Text { text: "Dim after"; color: Palette.text; font-size: 14px; font-weight: 700; }
+                        if root.has-backlight: HorizontalLayout {
+                            spacing: 6px;
+                            height: 44px;
+                            for d in [
+                                { s: 0, label: "Off" },
+                                { s: 15, label: "15s" },
+                                { s: 30, label: "30s" },
+                                { s: 60, label: "1m" },
+                                { s: 300, label: "5m" },
+                                { s: 600, label: "10m" },
+                            ]: Btn {
+                                text: d.label;
+                                font-size: 13px;
+                                active: root.dim-after == d.s;
+                                clicked => { root.set-dim-after(d.s); }
+                            }
+                        }
+                        if root.has-backlight: Sub { text: "Touch the screen to wake it."; }
+                        if !root.has-backlight: Sub { text: "No screen controls on this board."; }
+                    }
+                }
+                Text {
+                    x: 14px;
+                    y: 336px;
+                    width: 772px;
+                    text: (root.version-text != "" ? "tac•tus " + root.version-text + " · " : "") + "an independent open-source project, not affiliated with Ableton AG. Ableton® and Link™ are trademarks of Ableton AG.";
+                    color: Palette.muted;
+                    font-size: 10px;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+            }
         }
     }
 
@@ -1394,6 +1485,7 @@ export component MainWindow inherits Window {
             }
             Touch {
                 clicked => {
+                    root.swipe-jump = true;
                     root.tab = i;
                     root.tab-shown(i);
                 }

@@ -186,12 +186,9 @@ pub fn flow(state: &AppState) -> Flow {
                         if v > 0.0 { "+" } else { "" }
                     ))
                 ),
-                format!("Start/Stop follows deck {}", p.number),
+                String::new(),
             ),
-            None => (
-                "Waiting for a deck".to_string(),
-                "Start/Stop follows the deck".to_string(),
-            ),
+            None => ("Waiting for a deck".to_string(), String::new()),
         },
     };
 
