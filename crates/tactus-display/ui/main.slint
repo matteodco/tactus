@@ -52,10 +52,73 @@ export struct PortItem {
     unplugged: bool,
 }
 
+// Page swipe state, shared by every touch: a touch that moves sideways past a small
+// slop becomes a swipe (the strip of pages follows it) and no longer clicks. Positions
+// are absolute, because the touched control moves with the strip.
+global Swipe {
+    in-out property <length> dx: 0;
+    // true: the strip tracks the finger (no animation); false: it eases to rest.
+    in-out property <bool> follow: false;
+    // This touch became a swipe: the control under it must not click on release.
+    in-out property <bool> claimed: false;
+    // Rubber band past the first and last page (set by the window).
+    in-out property <bool> at-first: true;
+    in-out property <bool> at-last: false;
+    // A page turn: -1 previous, 1 next; turn-seq counts turns for the window.
+    in-out property <int> turn: 0;
+    in-out property <int> turn-seq: 0;
+    in-out property <length> x0;
+    in-out property <length> y0;
+    in-out property <duration> t0;
+
+    public function down(x: length, y: length) {
+        self.claimed = false;
+        self.follow = false;
+        self.x0 = x;
+        self.y0 = y;
+        self.t0 = animation-tick();
+    }
+    public function move(x: length, y: length) {
+        let dx = x - self.x0;
+        let dy = y - self.y0;
+        if (self.follow || (abs(dx) > 12px && abs(dx) > abs(dy))) {
+            let edge = (dx > 0 && self.at-first) || (dx < 0 && self.at-last);
+            self.follow = true;
+            self.claimed = true;
+            self.dx = edge ? dx / 3 : dx;
+        }
+    }
+    public function up(x: length, y: length) {
+        let dx = x - self.x0;
+        let dy = y - self.y0;
+        let flick = animation-tick() - self.t0 < 300ms && abs(dx) > 50px;
+        if (self.follow && (flick || abs(dx) > 200px) && abs(dx) > abs(dy)) {
+            self.turn = dx < 0 ? 1 : -1;
+            self.turn-seq += 1;
+        }
+        self.follow = false;
+        self.dx = 0;
+    }
+    public function cancel() {
+        self.follow = false;
+        self.dx = 0;
+    }
+}
+
 component Touch inherits TouchArea {
     pointer-event(e) => {
         if (e.kind == PointerEventKind.down) {
             Activity.touched();
+            Swipe.down(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+        } else if (e.kind == PointerEventKind.up) {
+            Swipe.up(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+        } else if (e.kind == PointerEventKind.cancel) {
+            Swipe.cancel();
+        }
+    }
+    moved => {
+        if (self.pressed) {
+            Swipe.move(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
         }
     }
 }
@@ -83,6 +146,8 @@ component Pill inherits Rectangle {
 component Btn inherits Rectangle {
     in property <string> text;
     in property <bool> active;
+    // false dims an active button for a moment, to make it blink.
+    in property <bool> lit: true;
     in property <bool> enabled: true;
     // How faded a disabled button is (a read-only state display stays legible).
     in property <float> disabled-opacity: 0.4;
@@ -98,15 +163,16 @@ component Btn inherits Rectangle {
     horizontal-stretch: 1;
     border-radius: 10px;
     border-width: 1px;
-    border-color: active ? accent : edge;
-    background: touch.pressed && enabled ? tint.brighter(40%) : (active ? accent.with-alpha(0.16) : tint);
+    property <bool> shown-active: active && lit;
+    border-color: shown-active ? accent : edge;
+    background: touch.pressed && enabled ? tint.brighter(40%) : (shown-active ? accent.with-alpha(0.16) : tint);
     opacity: enabled ? 1.0 : disabled-opacity;
     Text {
         // Sized to the button, so the label never decides the button's width.
         width: parent.width;
         height: parent.height;
         text: root.text;
-        color: root.active ? root.accent : root.fg;
+        color: root.shown-active ? root.accent : root.fg;
         font-size: root.font-size;
         font-weight: 700;
         letter-spacing: 0.4px;
@@ -115,7 +181,7 @@ component Btn inherits Rectangle {
     }
     touch := Touch {
         clicked => {
-            if (root.enabled) {
+            if (root.enabled && !Swipe.claimed) {
                 root.clicked();
             }
         }
@@ -159,7 +225,11 @@ component Switch inherits Rectangle {
         background: root.on ? Palette.bg : Palette.muted;
     }
     Touch {
-        clicked => { root.toggled(); }
+        clicked => {
+            if (!Swipe.claimed) {
+                root.toggled();
+            }
+        }
     }
 }
 
@@ -194,7 +264,11 @@ component SwitchRow inherits Rectangle {
     }
     // The whole row toggles, not only the small switch.
     Touch {
-        clicked => { root.toggled(); }
+        clicked => {
+            if (!Swipe.claimed) {
+                root.toggled();
+            }
+        }
     }
 }
 
@@ -324,7 +398,7 @@ component PortRow inherits Rectangle {
     opacity: item.disabled ? 0.45 : 1.0;
     touch := Touch {
         clicked => {
-            if (!root.item.disabled && !root.item.unplugged) {
+            if (!root.item.disabled && !root.item.unplugged && !Swipe.claimed) {
                 root.clicked();
             }
         }
@@ -626,66 +700,66 @@ export component MainWindow inherits Window {
     }
     Rectangle { x: 0; y: 47px; width: 800px; height: 1px; background: Palette.border; }
 
+    // ----------------------------------------------------------------- blink
+    // While playing, Play blinks in time with the beat (on for the first half of each
+    // beat, like a drum machine's play LED). Stop stays solid.
+    property <bool> beat-lit: true;
+    changed active-beat => {
+        root.beat-lit = true;
+        beat-off.running = true;
+    }
+    beat-off := Timer {
+        // Half a beat, from the shown tempo.
+        interval: max(80ms, min(500ms, 30000ms / max(1, root.bpm-text.to-float())));
+        running: false;
+        triggered => {
+            self.running = false;
+            root.beat-lit = false;
+        }
+    }
+    // No beat for a second while playing (no beat source yet): Play stays lit.
+    Timer {
+        interval: 1s;
+        running: root.playing && !root.beat-lit;
+        triggered => { root.beat-lit = true; }
+    }
+    changed playing => {
+        root.beat-lit = true;
+    }
+
     // ----------------------------------------------------------------- swipe
     // The pages sit side by side on one strip; swiping drags the strip, so the next
-    // or previous page slides in under the finger. A quick flick or a drag past a
-    // quarter of the screen turns the page. The swipe layer sits behind the pages, so
-    // it only gets touches that land on no control: buttons, sliders and lists keep
-    // working as before, with no added delay (TAP timing and slider drags stay exact).
-    property <length> swipe-dx: 0;
-    // true: the strip tracks the finger (no animation); false: it eases to rest.
-    property <bool> swipe-follow: false;
-    property <duration> swipe-t0;
+    // or previous page slides in under the finger. A swipe can start anywhere,
+    // buttons included (see Swipe): a touch that stays put is a normal, undelayed
+    // tap. Sliders keep their own drag. A quick flick or a drag past a quarter of
+    // the screen turns the page.
     // true after a tab-bar tap: jump straight to the page, no slide across the others.
     property <bool> swipe-jump: false;
-    swipe-layer := TouchArea {
-        x: 0;
-        y: 48px;
-        width: 800px;
-        height: 372px;
-        moved => {
-            if (self.pressed) {
-                let dx = self.mouse-x - self.pressed-x;
-                let dy = self.mouse-y - self.pressed-y;
-                if (root.swipe-follow || abs(dx) > abs(dy)) {
-                    // Rubber band past the first and last page.
-                    let edge = (dx > 0 && root.tab == 0) || (dx < 0 && root.tab == 4);
-                    root.swipe-follow = true;
-                    root.swipe-dx = edge ? dx / 3 : dx;
-                }
-            }
+    property <int> swipe-seq: Swipe.turn-seq;
+    changed swipe-seq => {
+        let target = root.tab + Swipe.turn;
+        if (target >= 0 && target <= 4) {
+            root.swipe-jump = false;
+            root.tab = target;
+            root.tab-shown(target);
         }
-        pointer-event(e) => {
-            if (e.kind == PointerEventKind.down) {
-                Activity.touched();
-                root.swipe-jump = false;
-                root.swipe-t0 = animation-tick();
-            } else if (e.kind == PointerEventKind.up) {
-                let dx = self.mouse-x - self.pressed-x;
-                let dy = self.mouse-y - self.pressed-y;
-                let flick = animation-tick() - root.swipe-t0 < 300ms && abs(dx) > 50px;
-                let target = root.tab + (dx < 0 ? 1 : -1);
-                if (root.swipe-follow && (flick || abs(dx) > 200px) && abs(dx) > abs(dy)
-                        && target >= 0 && target <= 4) {
-                    root.tab = target;
-                    root.tab-shown(target);
-                }
-                root.swipe-follow = false;
-                root.swipe-dx = 0;
-            } else if (e.kind == PointerEventKind.cancel) {
-                root.swipe-follow = false;
-                root.swipe-dx = 0;
-            }
-        }
+    }
+    changed tab => {
+        Swipe.at-first = root.tab == 0;
+        Swipe.at-last = root.tab == 4;
+    }
+    init => {
+        Swipe.at-first = root.tab == 0;
+        Swipe.at-last = root.tab == 4;
     }
 
     Rectangle {
-        x: -root.tab * 800px + root.swipe-dx;
+        x: -root.tab * 800px + Swipe.dx;
         y: 0;
         width: 4000px;
         height: 480px;
         animate x {
-            duration: root.swipe-follow || root.swipe-jump ? 0ms : 220ms;
+            duration: Swipe.follow || root.swipe-jump ? 0ms : 220ms;
             easing: ease-out;
         }
 
@@ -755,11 +829,13 @@ export component MainWindow inherits Window {
                             Text { text: chip.detail; color: Palette.muted; font-size: 11px; overflow: elide; }
                         }
                         property <int> target: chip.name == "Link" ? 1 : chip.name == "CV" ? 3 : 2;
-                        TouchArea {
+                        Touch {
                             clicked => {
-                                root.swipe-jump = true;
-                                root.tab = target;
-                                root.tab-shown(target);
+                                if (!Swipe.claimed) {
+                                    root.swipe-jump = true;
+                                    root.tab = target;
+                                    root.tab-shown(target);
+                                }
                             }
                         }
                     }
@@ -910,6 +986,7 @@ export component MainWindow inherits Window {
                         text: "▶  Play";
                         font-size: 22px;
                         active: root.playing;
+                        lit: root.beat-lit;
                         accent: Palette.green;
                         enabled: root.direction == 0;
                         disabled-opacity: 0.8;
@@ -919,7 +996,7 @@ export component MainWindow inherits Window {
                         text: "■  Stop";
                         font-size: 22px;
                         active: !root.playing;
-                        accent: Palette.text;
+                        accent: Palette.red;
                         enabled: root.direction == 0;
                         disabled-opacity: 0.8;
                         clicked => { root.set-play(false); }
@@ -1485,9 +1562,11 @@ export component MainWindow inherits Window {
             }
             Touch {
                 clicked => {
-                    root.swipe-jump = true;
-                    root.tab = i;
-                    root.tab-shown(i);
+                    if (!Swipe.claimed) {
+                        root.swipe-jump = true;
+                        root.tab = i;
+                        root.tab-shown(i);
+                    }
                 }
             }
         }
